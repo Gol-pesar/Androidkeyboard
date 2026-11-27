@@ -1,8 +1,54 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/ic_swiftflow_logo"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Three sleek floating keyboard keycaps inside the 66dp safe zone -->
+    <!-- Keycap 1 (Bottom-Left) -->
+    <path
+        android:fillColor="#FF1F2937"
+        android:strokeColor="#FF475569"
+        android:strokeWidth="1.2"
+        android:pathData="M28,55 L41,49 C43.2,48 45.8,49 46.8,51.2 L51.2,61.2 C52.2,63.4 51.2,66 49,67 L36,73 C33.8,74 31.2,73 30.2,70.8 L25.8,60.8 C24.8,58.6 25.8,56 28,55 Z" />
+
+    <!-- Keycap 2 (Center) -->
+    <path
+        android:fillColor="#FF253245"
+        android:strokeColor="#FF64748B"
+        android:strokeWidth="1.2"
+        android:pathData="M44,45 L57,39 C59.2,38 61.8,39 62.8,41.2 L67.2,51.2 C68.2,53.4 67.2,56 65,57 L52,63 C49.8,64 47.2,63 46.2,60.8 L41.8,50.8 C40.8,48.6 41.8,46 44,45 Z" />
+
+    <!-- Keycap 3 (Top-Right) -->
+    <path
+        android:fillColor="#FF2C3B52"
+        android:strokeColor="#FF94A3B8"
+        android:strokeWidth="1.2"
+        android:pathData="M60,35 L73,29 C75.2,28 77.8,29 78.8,31.2 L83.2,41.2 C84.2,43.4 83.2,46 81,47 L68,53 C65.8,54 63.2,53 62.2,50.8 L57.8,40.8 C56.8,38.6 57.8,36 60,35 Z" />
+
+    <!-- Soft glow halo under Flow ribbon -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#4438BDF8"
+        android:strokeWidth="8.5"
+        android:strokeLineCap="round"
+        android:pathData="M24,66 C34,74 52,55 78,40" />
+
+    <!-- Crisp luminous SwiftFlow glide ribbon swoosh + arrowhead -->
+    <path android:pathData="M24,65 C33,71 49,54 71,40 L67,37.5 L83,35 L74.5,48.5 L73.5,43.5 C51,58 34,77 23,68.5 C21,67 22,64 24,65 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="22"
+                android:startY="70"
+                android:endX="83"
+                android:endY="35"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF2DD4BF" />
+                <item android:offset="0.55" android:color="#FF38BDF8" />
+                <item android:offset="1.0" android:color="#FFE0F2FE" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
