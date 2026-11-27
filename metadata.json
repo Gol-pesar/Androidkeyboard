@@ -1,0 +1,6 @@
+{
+  "name": "SwiftFlow Keyboard",
+  "description": "Smart multilingual Android keyboard with SwiftKey-inspired glide typing, predictions, clipboard, and full custom theme studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

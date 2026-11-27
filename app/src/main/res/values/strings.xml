@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SwiftFlow Keyboard</string>
+    <string name="ime_service_label">SwiftFlow Keyboard</string>
+    <string name="ime_subtype_persian">فارسی (SwiftFlow)</string>
+    <string name="ime_subtype_english">English (SwiftFlow)</string>
+    <string name="ime_subtype_arabic">العربية (SwiftFlow)</string>
+    <string name="nav_home">آزمایش زنده</string>
+    <string name="nav_themes">تم‌ها</string>
+    <string name="nav_languages">زبان‌ها</string>
+    <string name="nav_settings">تنظیمات</string>
+    <string name="setup_banner_title">فعال‌سازی کیبورد در سیستم</string>
+    <string name="setup_step_enable">۱. فعال‌سازی در تنظیمات</string>
+    <string name="setup_step_select">۲. انتخاب به‌عنوان کیبورد پیش‌فرض</string>
+    <string name="setup_ready_badge">کیبورد فعال است</string>
+    <string name="sandbox_placeholder">اینجا بنویسید یا روی حروف بکشید (Flow) تا پیش‌بینی هوشمند، فینگلیش، کلیپ‌بورد و تم را زنده تست کنید…</string>
+    <string name="theme_studio_title">استودیو ساخت تم</string>
+    <string name="action_save_theme">ذخیره و اعمال تم</string>
+    <string name="action_pick_photo">انتخاب تصویر از گالری</string>
+</resources>
