@@ -51,6 +51,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.db.ClipboardItemEntity
+import com.example.domain.model.EditorInputConfig
+import com.example.domain.model.KeyboardInputMode
 import com.example.domain.model.KeyboardLanguage
 import com.example.domain.model.KeyboardSettings
 import com.example.domain.model.KeyboardThemeConfig
@@ -82,6 +84,7 @@ fun HomeSandboxScreen(
     modifier: Modifier = Modifier
 ) {
     var showSetupCard by remember(imeStatus) { mutableStateOf(!imeStatus.isSelectedAsDefault) }
+    var sandboxMode by remember { mutableStateOf(KeyboardInputMode.TEXT) }
     val currentLang = remember(settings.currentLanguageCode) {
         KeyboardLanguage.fromCode(settings.currentLanguageCode)
     }
@@ -264,11 +267,55 @@ fun HomeSandboxScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = "محیط تایپ آزمایشی",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "محیط تایپ آزمایشی",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (sandboxMode == KeyboardInputMode.NUMBER) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                        }
+                                    )
+                                    .border(
+                                        0.7.dp,
+                                        if (sandboxMode == KeyboardInputMode.NUMBER) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outline
+                                        },
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable {
+                                        sandboxMode = if (sandboxMode == KeyboardInputMode.TEXT) {
+                                            KeyboardInputMode.NUMBER
+                                        } else {
+                                            KeyboardInputMode.TEXT
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .testTag("sandbox_mode_toggle")
+                            ) {
+                                Text(
+                                    text = if (sandboxMode == KeyboardInputMode.NUMBER) "عددی ۱۲۳" else "حالت عددی",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sandboxMode == KeyboardInputMode.NUMBER) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
@@ -367,6 +414,7 @@ fun HomeSandboxScreen(
             clipboardItems = clipboardItems,
             onDecodeGlide = onDecodeGlide,
             callbacks = stableCallbacks,
+            inputConfig = EditorInputConfig(mode = sandboxMode),
             modifier = Modifier.testTag("embedded_swiftflow_keyboard")
         )
     }

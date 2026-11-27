@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
@@ -50,14 +52,17 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.data.db.ClipboardItemEntity
+import com.example.domain.model.EditorInputConfig
 import com.example.domain.model.KeyAction
 import com.example.domain.model.KeySpec
+import com.example.domain.model.KeyboardInputMode
 import com.example.domain.model.KeyboardLanguage
 import com.example.domain.model.KeyboardLayer
 import com.example.domain.model.KeyboardLayouts
@@ -131,13 +136,28 @@ fun SwiftFlowKeyboardView(
     clipboardItems: List<ClipboardItemEntity>,
     onDecodeGlide: (String) -> String?,
     callbacks: KeyboardCallbacks,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    inputConfig: EditorInputConfig = EditorInputConfig()
 ) {
-    var layer by remember { mutableStateOf(KeyboardLayer.LETTERS) }
+    var layer by remember {
+        mutableStateOf(
+            if (inputConfig.mode != KeyboardInputMode.TEXT) KeyboardLayer.NUMPAD else KeyboardLayer.LETTERS
+        )
+    }
     var shiftState by remember { mutableStateOf(ShiftState.OFF) }
     var activePanel by remember { mutableStateOf(ToolbarPanel.NONE) }
     var lastShiftTapMs by remember { mutableLongStateOf(0L) }
     var lastSpaceTapMs by remember { mutableLongStateOf(0L) }
+
+    // Auto-switch instantly whenever Android EditorInfo changes between text and numeric/phone/datetime fields
+    LaunchedEffect(inputConfig.mode) {
+        activePanel = ToolbarPanel.NONE
+        layer = if (inputConfig.mode != KeyboardInputMode.TEXT) {
+            KeyboardLayer.NUMPAD
+        } else {
+            KeyboardLayer.LETTERS
+        }
+    }
 
     val language = remember(settings.currentLanguageCode) {
         KeyboardLanguage.fromCode(settings.currentLanguageCode)
@@ -151,32 +171,43 @@ fun SwiftFlowKeyboardView(
     }
 
     val spaceLabel = remember(language) { language.nativeName }
+    val effectiveNumpadMode = if (inputConfig.mode == KeyboardInputMode.TEXT) {
+        KeyboardInputMode.NUMBER
+    } else {
+        inputConfig.mode
+    }
 
     val rows: List<List<KeySpec>> = remember(
         language,
         layer,
+        effectiveNumpadMode,
         settings.showNumberRow,
         settings.useLocalizedDigits,
         settings.activeLanguageCodes,
         spaceLabel
     ) {
-        buildList {
-            if (layer == KeyboardLayer.LETTERS && settings.showNumberRow) {
-                add(KeyboardLayouts.numberRow(language, settings.useLocalizedDigits))
-            }
-            when (layer) {
-                KeyboardLayer.LETTERS -> addAll(KeyboardLayouts.letterRows(language))
-                KeyboardLayer.SYMBOLS_1 -> addAll(KeyboardLayouts.symbolsPage1(language, settings.useLocalizedDigits))
-                KeyboardLayer.SYMBOLS_2 -> addAll(KeyboardLayouts.symbolsPage2())
-            }
-            add(
-                KeyboardLayouts.bottomRow(
-                    language = language,
-                    layer = layer,
-                    showLanguageKey = settings.activeLanguageCodes.size > 1,
-                    spaceLabel = spaceLabel
+        if (layer == KeyboardLayer.NUMPAD) {
+            KeyboardLayouts.numpadRows(effectiveNumpadMode, language)
+        } else {
+            buildList {
+                if (layer == KeyboardLayer.LETTERS && settings.showNumberRow) {
+                    add(KeyboardLayouts.numberRow(language, settings.useLocalizedDigits))
+                }
+                when (layer) {
+                    KeyboardLayer.LETTERS -> addAll(KeyboardLayouts.letterRows(language))
+                    KeyboardLayer.SYMBOLS_1 -> addAll(KeyboardLayouts.symbolsPage1(language, settings.useLocalizedDigits))
+                    KeyboardLayer.SYMBOLS_2 -> addAll(KeyboardLayouts.symbolsPage2())
+                    KeyboardLayer.NUMPAD -> Unit
+                }
+                add(
+                    KeyboardLayouts.bottomRow(
+                        language = language,
+                        layer = layer,
+                        showLanguageKey = settings.activeLanguageCodes.size > 1,
+                        spaceLabel = spaceLabel
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -191,39 +222,59 @@ fun SwiftFlowKeyboardView(
         )
 
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Toolbar + 3-slot Smart Prediction Strip (isolated so predictions never recompose key grid)
-            KeyboardToolbarAndSuggestions(
-                theme = theme,
-                settings = settings,
-                activePanel = activePanel,
-                predictions = predictions,
-                onToggleToolbarExpanded = {
-                    callbacks.onUpdateSettings { it.copy(toolbarExpanded = !it.toolbarExpanded) }
-                },
-                onSelectPanel = { panel -> activePanel = panel },
-                onToggleOneHanded = {
-                    callbacks.onUpdateSettings {
-                        val next = when (it.oneHandedMode) {
-                            OneHandedMode.OFF -> OneHandedMode.RIGHT
-                            OneHandedMode.RIGHT -> OneHandedMode.LEFT
-                            OneHandedMode.LEFT -> OneHandedMode.OFF
-                        }
-                        it.copy(oneHandedMode = next)
+            if (layer == KeyboardLayer.NUMPAD) {
+                NumpadTopBar(
+                    theme = theme,
+                    inputConfig = inputConfig,
+                    latestClip = clipboardItems.firstOrNull()?.content,
+                    clipboardOpen = activePanel == ToolbarPanel.CLIPBOARD,
+                    onPasteQuickClip = { clip ->
+                        callbacks.onKeyFeedback(KeyAction.Character(clip))
+                        callbacks.onCommitText(clip)
+                    },
+                    onToggleClipboard = {
+                        activePanel = if (activePanel == ToolbarPanel.CLIPBOARD) ToolbarPanel.NONE else ToolbarPanel.CLIPBOARD
+                    },
+                    onSwitchToLetters = {
+                        activePanel = ToolbarPanel.NONE
+                        layer = KeyboardLayer.LETTERS
                     }
-                },
-                onToggleIncognito = {
-                    callbacks.onUpdateSettings { it.copy(incognitoMode = !it.incognitoMode) }
-                },
-                onToggleFinglish = {
-                    callbacks.onUpdateSettings { it.copy(smartFinglishEnabled = !it.smartFinglishEnabled) }
-                },
-                onOpenSettings = callbacks::onOpenAppSettings,
-                onPredictionClick = { cand ->
-                    callbacks.onKeyFeedback(KeyAction.Space)
-                    callbacks.onPredictionSelected(cand)
-                },
-                onPredictionLongPress = callbacks::onPredictionForgotten
-            )
+                )
+            } else {
+                // Toolbar + 3-slot Smart Prediction Strip (isolated so predictions never recompose key grid)
+                KeyboardToolbarAndSuggestions(
+                    theme = theme,
+                    settings = settings,
+                    activePanel = activePanel,
+                    predictions = predictions,
+                    onToggleToolbarExpanded = {
+                        callbacks.onUpdateSettings { it.copy(toolbarExpanded = !it.toolbarExpanded) }
+                    },
+                    onSelectPanel = { panel -> activePanel = panel },
+                    onToggleOneHanded = {
+                        callbacks.onUpdateSettings {
+                            val next = when (it.oneHandedMode) {
+                                OneHandedMode.OFF -> OneHandedMode.RIGHT
+                                OneHandedMode.RIGHT -> OneHandedMode.LEFT
+                                OneHandedMode.LEFT -> OneHandedMode.OFF
+                            }
+                            it.copy(oneHandedMode = next)
+                        }
+                    },
+                    onToggleIncognito = {
+                        callbacks.onUpdateSettings { it.copy(incognitoMode = !it.incognitoMode) }
+                    },
+                    onToggleFinglish = {
+                        callbacks.onUpdateSettings { it.copy(smartFinglishEnabled = !it.smartFinglishEnabled) }
+                    },
+                    onOpenSettings = callbacks::onOpenAppSettings,
+                    onPredictionClick = { cand ->
+                        callbacks.onKeyFeedback(KeyAction.Space)
+                        callbacks.onPredictionSelected(cand)
+                    },
+                    onPredictionLongPress = callbacks::onPredictionForgotten
+                )
+            }
 
             // Instant panel switching (no AnimatedContent double-tree composition overhead!)
             when (activePanel) {
@@ -339,20 +390,30 @@ fun SwiftFlowKeyboardView(
                                             }
                                         }
                                         KeyAction.Space -> {
-                                            val now = System.currentTimeMillis()
-                                            if (settings.doubleSpacePeriod && (now - lastSpaceTapMs) < 320L) {
-                                                callbacks.onBackspace()
-                                                callbacks.onCommitText("${language.periodChar} ")
-                                                lastSpaceTapMs = 0L
-                                                if (settings.autoCapitalize && language.supportsCase) {
-                                                    shiftState = ShiftState.SHIFTED
-                                                }
+                                            if (layer == KeyboardLayer.NUMPAD) {
+                                                callbacks.onCommitText(" ")
                                             } else {
-                                                callbacks.onSpace()
-                                                lastSpaceTapMs = now
+                                                val now = System.currentTimeMillis()
+                                                if (settings.doubleSpacePeriod && (now - lastSpaceTapMs) < 320L) {
+                                                    callbacks.onBackspace()
+                                                    callbacks.onCommitText("${language.periodChar} ")
+                                                    lastSpaceTapMs = 0L
+                                                    if (settings.autoCapitalize && language.supportsCase) {
+                                                        shiftState = ShiftState.SHIFTED
+                                                    }
+                                                } else {
+                                                    callbacks.onSpace()
+                                                    lastSpaceTapMs = now
+                                                }
                                             }
                                         }
-                                        KeyAction.SwitchToSymbols -> layer = KeyboardLayer.SYMBOLS_1
+                                        KeyAction.SwitchToSymbols -> {
+                                            layer = if (inputConfig.mode != KeyboardInputMode.TEXT) {
+                                                KeyboardLayer.NUMPAD
+                                            } else {
+                                                KeyboardLayer.SYMBOLS_1
+                                            }
+                                        }
                                         KeyAction.SwitchToLetters -> layer = KeyboardLayer.LETTERS
                                         KeyAction.SwitchSymbolsPage -> {
                                             layer = if (layer == KeyboardLayer.SYMBOLS_1) {
@@ -404,6 +465,114 @@ fun SwiftFlowKeyboardView(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NumpadTopBar(
+    theme: KeyboardThemeConfig,
+    inputConfig: EditorInputConfig,
+    latestClip: String?,
+    clipboardOpen: Boolean,
+    onPasteQuickClip: (String) -> Unit,
+    onToggleClipboard: () -> Unit,
+    onSwitchToLetters: () -> Unit
+) {
+    val fontFamily = remember(theme.fontStyle) { theme.fontStyle.toFontFamily() }
+    val modeLabel = when (inputConfig.mode) {
+        KeyboardInputMode.PHONE -> "شماره‌گیر"
+        KeyboardInputMode.DATETIME -> "تاریخ و ساعت"
+        else -> if (inputConfig.isPassword) "رمز عددی" else "صفحه‌کلید عددی"
+    }
+    // Surface quick OTP / numeric clipboard suggestion when safe (non-password) and clip contains a digit
+    val quickNumericClip = remember(latestClip, inputConfig.isPassword) {
+        val trimmed = latestClip?.trim().orEmpty()
+        if (!inputConfig.isPassword && trimmed.length in 2..24 && trimmed.any { it.isDigit() }) trimmed else null
+    }
+
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .background(if (theme.isBorderlessFlat) androidx.compose.ui.graphics.Color.Transparent else theme.toolbarColor.copy(alpha = 0.96f))
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(
+                onClick = onToggleClipboard,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (clipboardOpen) theme.glideTrailColor.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent)
+                    .testTag("numpad_clipboard_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentPaste,
+                    contentDescription = "کلیپ‌بورد",
+                    tint = if (clipboardOpen) theme.glideTrailColor else theme.keyTextColor.copy(alpha = 0.85f),
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+
+            if (quickNumericClip != null) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(theme.keyTextColor.copy(alpha = 0.10f))
+                            .border(0.8.dp, theme.keyTextColor.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
+                            .clickable { onPasteQuickClip(quickNumericClip) }
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                            .testTag("numpad_quick_paste"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = quickNumericClip,
+                            color = theme.keyTextColor,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = fontFamily,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = modeLabel,
+                    color = theme.hintTextColor,
+                    fontSize = 12.sp,
+                    fontFamily = fontFamily,
+                    maxLines = 1
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(theme.keyTextColor.copy(alpha = 0.08f))
+                    .clickable(onClick = onSwitchToLetters)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .testTag("numpad_to_abc_btn"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "اب‌ج",
+                    color = theme.keyTextColor.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = fontFamily
+                )
             }
         }
     }
@@ -605,8 +774,8 @@ private fun InteractiveKeyGrid(
                             continue
                         }
 
-                        // Case B: Spacebar swipe gesture (instant language switch or cursor move)
-                        if (initialKey?.action == KeyAction.Space) {
+                        // Case B: Spacebar swipe gesture (skip on compact numpad space key)
+                        if (initialKey?.action == KeyAction.Space && initialKey.id != "np_space") {
                             val dx = pos.x - startPos.x
                             if (!spaceSwiped && abs(dx) > spaceSwipeThresholdPx) {
                                 spaceSwiped = true
@@ -691,20 +860,25 @@ private fun InteractiveKeyGrid(
             }
     ) {
         // Static Key Rows: ZERO snapshot reads of touchState -> NEVER recomposes on tap/drag/glide!
+        val isNumpadLayer = layer == KeyboardLayer.NUMPAD
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+                .padding(horizontal = if (isNumpadLayer) 6.dp else 4.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isNumpadLayer) 6.dp else 5.dp)
         ) {
             rows.forEachIndexed { rowIndex, rowKeys ->
                 val isMiddleEnglishRow = rowKeys.size == 9 && layer == KeyboardLayer.LETTERS
-                val rowH = if (rowIndex == 0 && settings.showNumberRow && layer == KeyboardLayer.LETTERS) 38.dp else rowHeightDp
+                val rowH = when {
+                    isNumpadLayer -> (settings.heightPreset.keyRowHeightDp + 10).dp
+                    rowIndex == 0 && settings.showNumberRow && layer == KeyboardLayer.LETTERS -> 38.dp
+                    else -> rowHeightDp
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = if (isMiddleEnglishRow) 14.dp else 0.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isNumpadLayer) 6.dp else 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     rowKeys.forEach { keySpec ->
@@ -743,7 +917,7 @@ private fun InteractiveKeyGrid(
             keyShape = keyShape,
             fontFamily = fontFamily,
             shiftState = shiftState,
-            showKeyPopup = settings.showKeyPopup,
+            showKeyPopup = settings.showKeyPopup && !isNumpadLayer,
             modifier = Modifier
                 .matchParentSize()
                 .zIndex(5f)

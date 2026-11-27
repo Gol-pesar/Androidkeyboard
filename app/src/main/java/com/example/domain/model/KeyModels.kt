@@ -31,8 +31,23 @@ data class KeySpec(
 enum class KeyboardLayer {
     LETTERS,
     SYMBOLS_1,
-    SYMBOLS_2
+    SYMBOLS_2,
+    NUMPAD
 }
+
+enum class KeyboardInputMode {
+    TEXT,
+    NUMBER,
+    PHONE,
+    DATETIME
+}
+
+data class EditorInputConfig(
+    val mode: KeyboardInputMode = KeyboardInputMode.TEXT,
+    val allowDecimal: Boolean = true,
+    val allowSigned: Boolean = true,
+    val isPassword: Boolean = false
+)
 
 enum class ShiftState {
     OFF,

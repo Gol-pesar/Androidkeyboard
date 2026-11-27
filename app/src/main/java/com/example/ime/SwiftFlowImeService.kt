@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.inputmethodservice.InputMethodService
 import android.os.SystemClock
+import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -30,7 +31,9 @@ import com.example.SwiftFlowApplication
 import com.example.data.db.ClipboardItemEntity
 import com.example.data.db.LearnedWordEntity
 import com.example.domain.model.BuiltInThemes
+import com.example.domain.model.EditorInputConfig
 import com.example.domain.model.KeyAction
+import com.example.domain.model.KeyboardInputMode
 import com.example.domain.model.KeyboardSettings
 import com.example.domain.model.PredictionCandidate
 import com.example.ui.keyboard.CursorAction
@@ -63,6 +66,7 @@ class SwiftFlowImeService :
     private val currentWordFlow = MutableStateFlow("")
     private val previousWordFlow = MutableStateFlow<String?>(null)
     private val predictionsFlow = MutableStateFlow<List<PredictionCandidate>>(emptyList())
+    private val inputConfigFlow = MutableStateFlow(EditorInputConfig())
 
     @Volatile
     private var latestLearnedWords: List<LearnedWordEntity> = emptyList()
@@ -230,6 +234,7 @@ class SwiftFlowImeService :
                 val allThemes by appContainer.repository.allThemes.collectAsState(initial = BuiltInThemes.all)
                 val clipboardItems by appContainer.repository.clipboardItems.collectAsState(initial = emptyList())
                 val predictions by predictionsFlow.collectAsState()
+                val inputConfig by inputConfigFlow.collectAsState()
 
                 SwiftFlowAppTheme(darkTheme = true) {
                     SwiftFlowKeyboardView(
@@ -240,6 +245,7 @@ class SwiftFlowImeService :
                         clipboardItems = clipboardItems,
                         onDecodeGlide = decodeGlideCallback,
                         callbacks = imeCallbacks,
+                        inputConfig = inputConfig,
                         modifier = Modifier.navigationBarsPadding()
                     )
                 }
@@ -255,7 +261,14 @@ class SwiftFlowImeService :
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(editorInfo, restarting)
         moveLifecycleTo(Lifecycle.State.RESUMED)
-        syncContextFromInputConnection()
+        val config = parseEditorInputConfig(editorInfo)
+        inputConfigFlow.value = config
+        if (config.mode == KeyboardInputMode.TEXT && !config.isPassword) {
+            syncContextFromInputConnection()
+        } else {
+            currentWordFlow.value = ""
+            previousWordFlow.value = null
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -281,7 +294,8 @@ class SwiftFlowImeService :
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         hasTextSelection = newSelStart != newSelEnd
-        // Skip redundant synchronous Binder IPC when this callback is just echoing our own keystroke
+        // Skip redundant synchronous Binder IPC when in numeric/password mode or echoing our own keystroke
+        if (inputConfigFlow.value.mode != KeyboardInputMode.TEXT || inputConfigFlow.value.isPassword) return
         if (SystemClock.uptimeMillis() - lastInternalEditUptimeMs < 160L) return
         syncContextFromInputConnection()
     }
@@ -454,9 +468,23 @@ class SwiftFlowImeService :
             previousWordFlow.value = typed
             currentWordFlow.value = ""
         }
-        val action = currentInputEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
-        if (action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_ACTION_GO) {
-            ic.performEditorAction(action)
+        val imeOptions = currentInputEditorInfo?.imeOptions ?: 0
+        val action = imeOptions and EditorInfo.IME_MASK_ACTION
+        val noEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+
+        if (!noEnterAction && (
+                action == EditorInfo.IME_ACTION_DONE ||
+                    action == EditorInfo.IME_ACTION_NEXT ||
+                    action == EditorInfo.IME_ACTION_PREVIOUS ||
+                    action == EditorInfo.IME_ACTION_SEARCH ||
+                    action == EditorInfo.IME_ACTION_SEND ||
+                    action == EditorInfo.IME_ACTION_GO
+                )
+        ) {
+            val handled = ic.performEditorAction(action)
+            if (!handled && action == EditorInfo.IME_ACTION_DONE) {
+                requestHideSelf(0)
+            }
         } else {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
@@ -527,8 +555,49 @@ class SwiftFlowImeService :
             ch == ';' || ch == '(' || ch == ')' || ch == '"' || ch == '\n'
     }
 
+    private fun parseEditorInputConfig(editorInfo: EditorInfo?): EditorInputConfig {
+        val inputType = editorInfo?.inputType ?: InputType.TYPE_NULL
+        val inputClass = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        val flags = inputType and InputType.TYPE_MASK_FLAGS
+
+        return when (inputClass) {
+            InputType.TYPE_CLASS_PHONE -> EditorInputConfig(
+                mode = KeyboardInputMode.PHONE,
+                allowDecimal = false,
+                allowSigned = false,
+                isPassword = false
+            )
+
+            InputType.TYPE_CLASS_NUMBER -> EditorInputConfig(
+                mode = KeyboardInputMode.NUMBER,
+                allowDecimal = (flags and InputType.TYPE_NUMBER_FLAG_DECIMAL) != 0,
+                allowSigned = (flags and InputType.TYPE_NUMBER_FLAG_SIGNED) != 0,
+                isPassword = variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            )
+
+            InputType.TYPE_CLASS_DATETIME -> EditorInputConfig(
+                mode = KeyboardInputMode.DATETIME,
+                allowDecimal = false,
+                allowSigned = false,
+                isPassword = false
+            )
+
+            else -> {
+                val isTextPassword = variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                    variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                    variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                EditorInputConfig(
+                    mode = KeyboardInputMode.TEXT,
+                    isPassword = isTextPassword
+                )
+            }
+        }
+    }
+
     private fun learnIfAllowed(word: String, prevWord: String?, settings: KeyboardSettings) {
-        if (settings.incognitoMode) return
+        val config = inputConfigFlow.value
+        if (settings.incognitoMode || config.isPassword || config.mode != KeyboardInputMode.TEXT) return
         appContainer.repository.learnWordAsync(word, prevWord, settings.currentLanguageCode)
     }
 

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.KeyboardCapslock
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.SpaceBar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -179,86 +180,126 @@ fun KeyboardKeyCap(
             }
 
             KeyAction.Space -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp)
-                ) {
+                if (keySpec.id == "np_space") {
                     Icon(
-                        imageVector = Icons.Rounded.ChevronLeft,
-                        contentDescription = null,
-                        tint = theme.hintTextColor.copy(alpha = 0.65f),
-                        modifier = Modifier.size(20.dp)
+                        imageVector = Icons.Rounded.SpaceBar,
+                        contentDescription = "فاصله",
+                        tint = contentColor.copy(alpha = 0.9f),
+                        modifier = Modifier.size(24.dp)
                     )
-                    Text(
-                        text = keySpec.label,
-                        color = contentColor,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Normal,
-                        fontFamily = fontFamily,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = theme.hintTextColor.copy(alpha = 0.65f),
-                        modifier = Modifier.size(20.dp)
-                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronLeft,
+                            contentDescription = null,
+                            tint = theme.hintTextColor.copy(alpha = 0.65f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = keySpec.label,
+                            color = contentColor,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Normal,
+                            fontFamily = fontFamily,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = theme.hintTextColor.copy(alpha = 0.65f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 
             else -> {
+                val isNumpadKey = keySpec.id.startsWith("np_")
                 val displayText = if (shiftState != ShiftState.OFF) keySpec.shiftLabel else keySpec.label
                 val isNumberKey = keySpec.id.startsWith("num_")
-                val showTopHint = showSecondaryHint &&
-                    !keySpec.hint.isNullOrBlank() &&
-                    !isNumberKey &&
-                    keySpec.action is KeyAction.Character
 
-                if (showTopHint) {
+                if (isNumpadKey) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(vertical = 2.dp)
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        Text(
-                            text = keySpec.hint!!,
-                            color = theme.hintTextColor.copy(alpha = 0.9f),
-                            fontSize = if (keySpec.hint.length > 2) 9.5.sp else 11.sp,
-                            fontWeight = FontWeight.Normal,
-                            fontFamily = fontFamily,
-                            maxLines = 1,
-                            lineHeight = 12.sp
-                        )
-                        Spacer(Modifier.height(1.dp))
                         Text(
                             text = displayText,
                             color = contentColor,
-                            fontSize = if (keySpec.id == "period_key" || keySpec.id == "comma_key") 19.sp else 20.sp,
+                            fontSize = if (keySpec.isSpecial) 22.sp else 26.sp,
                             fontWeight = FontWeight.Normal,
                             fontFamily = fontFamily,
                             maxLines = 1,
-                            lineHeight = 22.sp
+                            lineHeight = 28.sp
                         )
+                        if (!keySpec.hint.isNullOrBlank()) {
+                            Text(
+                                text = keySpec.hint,
+                                color = theme.hintTextColor.copy(alpha = 0.85f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = fontFamily,
+                                maxLines = 1,
+                                lineHeight = 11.sp
+                            )
+                        }
                     }
                 } else {
-                    Text(
-                        text = displayText,
-                        color = contentColor,
-                        fontSize = when {
-                            isNumberKey -> 20.sp
-                            keySpec.isSpecial && displayText.length > 1 -> 14.sp
-                            else -> 20.sp
-                        },
-                        fontWeight = FontWeight.Normal,
-                        fontFamily = fontFamily,
-                        maxLines = 1
-                    )
+                    val showTopHint = showSecondaryHint &&
+                        !keySpec.hint.isNullOrBlank() &&
+                        !isNumberKey &&
+                        keySpec.action is KeyAction.Character
+
+                    if (showTopHint) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = keySpec.hint!!,
+                                color = theme.hintTextColor.copy(alpha = 0.9f),
+                                fontSize = if (keySpec.hint.length > 2) 9.5.sp else 11.sp,
+                                fontWeight = FontWeight.Normal,
+                                fontFamily = fontFamily,
+                                maxLines = 1,
+                                lineHeight = 12.sp
+                            )
+                            Spacer(Modifier.height(1.dp))
+                            Text(
+                                text = displayText,
+                                color = contentColor,
+                                fontSize = if (keySpec.id == "period_key" || keySpec.id == "comma_key") 19.sp else 20.sp,
+                                fontWeight = FontWeight.Normal,
+                                fontFamily = fontFamily,
+                                maxLines = 1,
+                                lineHeight = 22.sp
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = displayText,
+                            color = contentColor,
+                            fontSize = when {
+                                isNumberKey -> 20.sp
+                                keySpec.isSpecial && displayText.length > 1 -> 14.sp
+                                else -> 20.sp
+                            },
+                            fontWeight = FontWeight.Normal,
+                            fontFamily = fontFamily,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }

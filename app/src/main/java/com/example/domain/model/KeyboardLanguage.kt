@@ -523,4 +523,160 @@ object KeyboardLayouts {
 
         return listOf(leftSwitch, emojiKey, commaKey, spaceKey, periodKey, enterKey)
     }
+
+    /**
+     * Dedicated 4x4 SwiftKey-style Numpad / Phone Dialpad / DateTime keypad.
+     * Outputs standard ASCII '0'-'9' so Android numeric/OTP/banking EditTexts never reject input,
+     * while offering localized Persian/Arabic digits via long-press.
+     */
+    fun numpadRows(
+        mode: KeyboardInputMode,
+        language: KeyboardLanguage
+    ): List<List<KeySpec>> {
+        fun npDigit(digit: String, localizedIdx: Int, subHint: String? = null, extraLongPress: List<String> = emptyList()): KeySpec {
+            val localized = language.localizedDigits.getOrNull(localizedIdx)
+            val lp = buildList {
+                extraLongPress.forEach { add(it) }
+                if (localized != null && localized != digit) add(localized)
+            }
+            return KeySpec(
+                id = "np_$digit",
+                label = digit,
+                output = digit,
+                shiftLabel = digit,
+                shiftOutput = digit,
+                hint = subHint,
+                longPressOptions = lp,
+                weight = 1.15f,
+                action = KeyAction.Character(digit),
+                isSpecial = false
+            )
+        }
+
+        fun npSymbol(
+            id: String,
+            label: String,
+            output: String = label,
+            longPress: List<String> = emptyList(),
+            weight: Float = 0.95f
+        ): KeySpec = KeySpec(
+            id = id,
+            label = label,
+            output = output,
+            shiftLabel = label,
+            shiftOutput = output,
+            longPressOptions = longPress,
+            weight = weight,
+            action = KeyAction.Character(output),
+            isSpecial = true
+        )
+
+        val backspaceKey = KeySpec(
+            id = "np_backspace",
+            label = "⌫",
+            weight = 0.95f,
+            action = KeyAction.Backspace,
+            isSpecial = true
+        )
+
+        val enterKey = KeySpec(
+            id = "np_enter",
+            label = "↵",
+            weight = 0.95f,
+            action = KeyAction.Enter,
+            isAccent = true
+        )
+
+        val spaceKey = KeySpec(
+            id = "np_space",
+            label = "␣",
+            output = " ",
+            weight = 0.95f,
+            action = KeyAction.Space,
+            isSpecial = true
+        )
+
+        return when (mode) {
+            KeyboardInputMode.PHONE -> listOf(
+                listOf(
+                    npDigit("1", 0),
+                    npDigit("2", 1, "ABC"),
+                    npDigit("3", 2, "DEF"),
+                    npSymbol("np_dash", "-", "-", listOf("-", "+", "(", ")", "/"))
+                ),
+                listOf(
+                    npDigit("4", 3, "GHI"),
+                    npDigit("5", 4, "JKL"),
+                    npDigit("6", 5, "MNO"),
+                    spaceKey
+                ),
+                listOf(
+                    npDigit("7", 6, "PQRS"),
+                    npDigit("8", 7, "TUV"),
+                    npDigit("9", 8, "WXYZ"),
+                    backspaceKey
+                ),
+                listOf(
+                    npSymbol("np_star", "*", "*", listOf("*", "#", "+", "(", ")", ",", ";"), weight = 1.15f),
+                    npDigit("0", 9, "+", listOf("+")),
+                    npSymbol("np_hash", "#", "#", listOf("#", "*", ".", "/", "N"), weight = 1.15f),
+                    enterKey
+                )
+            )
+
+            KeyboardInputMode.DATETIME -> listOf(
+                listOf(
+                    npDigit("1", 0),
+                    npDigit("2", 1),
+                    npDigit("3", 2),
+                    npSymbol("np_slash", "/", "/", listOf("/", "-", "."))
+                ),
+                listOf(
+                    npDigit("4", 3),
+                    npDigit("5", 4),
+                    npDigit("6", 5),
+                    npSymbol("np_colon", ":", ":", listOf(":", ".", "-"))
+                ),
+                listOf(
+                    npDigit("7", 6),
+                    npDigit("8", 7),
+                    npDigit("9", 8),
+                    backspaceKey
+                ),
+                listOf(
+                    npSymbol("np_minus", "-", "-", listOf("-", "/", " "), weight = 1.15f),
+                    npDigit("0", 9),
+                    npSymbol("np_dot", ".", ".", listOf(".", ":", ","), weight = 1.15f),
+                    enterKey
+                )
+            )
+
+            else -> listOf(
+                listOf(
+                    npDigit("1", 0),
+                    npDigit("2", 1),
+                    npDigit("3", 2),
+                    npSymbol("np_minus", "-", "-", listOf("-", "+", "*", "/", "_"))
+                ),
+                listOf(
+                    npDigit("4", 3),
+                    npDigit("5", 4),
+                    npDigit("6", 5),
+                    spaceKey
+                ),
+                listOf(
+                    npDigit("7", 6),
+                    npDigit("8", 7),
+                    npDigit("9", 8),
+                    backspaceKey
+                ),
+                listOf(
+                    npSymbol("np_comma", ",", ",", listOf(",", "-", "+", "/", ":"), weight = 1.15f),
+                    npDigit("0", 9, "+", listOf("+")),
+                    npSymbol("np_dot", ".", ".", listOf(".", ",", "/", ":"), weight = 1.15f),
+                    enterKey
+                )
+            )
+        }
+    }
 }
