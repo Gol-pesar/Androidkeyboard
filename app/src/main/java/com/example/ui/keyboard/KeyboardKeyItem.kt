@@ -29,7 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -38,34 +38,22 @@ import com.example.domain.model.KeyAction
 import com.example.domain.model.KeySpec
 import com.example.domain.model.KeyboardThemeConfig
 import com.example.domain.model.ShiftState
-import com.example.ui.theme.toFontFamily
 
+/**
+ * Pure stateless key cap — never recomposes on press/release/drag because pressed feedback
+ * is rendered in a single lightweight overlay Box above the key grid.
+ */
 @Composable
 fun KeyboardKeyCap(
     keySpec: KeySpec,
     theme: KeyboardThemeConfig,
+    keyShape: RoundedCornerShape,
+    fontFamily: FontFamily,
     shiftState: ShiftState,
     showSecondaryHint: Boolean,
-    isPressed: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(theme.keyCornerRadiusDp.dp)
-    val fontFamily = theme.fontStyle.toFontFamily()
     val flatMode = theme.isBorderlessFlat
-
-    val baseFill = when {
-        flatMode -> Color.Transparent
-        keySpec.isAccent -> theme.accentKeyColor
-        keySpec.isSpecial -> theme.specialKeyColor
-        else -> theme.keyFillColor
-    }
-    val effectiveFill = if (isPressed) {
-        if (flatMode) theme.keyTextColor.copy(alpha = 0.16f)
-        else if (keySpec.isAccent) theme.accentKeyColor.copy(alpha = 0.78f)
-        else theme.accentKeyColor.copy(alpha = 0.28f)
-    } else {
-        baseFill
-    }
 
     val contentColor = when {
         flatMode -> theme.keyTextColor
@@ -73,19 +61,29 @@ fun KeyboardKeyCap(
         else -> theme.keyTextColor
     }
 
-    val decoratedModifier = modifier
-        .then(
-            if (theme.keyElevation && !isPressed && !flatMode) {
-                Modifier.shadow(elevation = 1.5.dp, shape = shape, clip = false)
-            } else Modifier
-        )
-        .clip(shape)
-        .background(effectiveFill)
-        .then(
-            if (theme.showKeyBorders && !flatMode) {
-                Modifier.border(width = 0.8.dp, color = theme.keyBorderColor, shape = shape)
-            } else Modifier
-        )
+    // In borderless flat mode (SwiftKeyPitch), skip shadow/clip/background/border completely -> zero clip layers!
+    val decoratedModifier = if (flatMode) {
+        modifier
+    } else {
+        val baseFill = when {
+            keySpec.isAccent -> theme.accentKeyColor
+            keySpec.isSpecial -> theme.specialKeyColor
+            else -> theme.keyFillColor
+        }
+        modifier
+            .then(
+                if (theme.keyElevation) {
+                    Modifier.shadow(elevation = 1.5.dp, shape = keyShape, clip = false)
+                } else Modifier
+            )
+            .clip(keyShape)
+            .background(baseFill)
+            .then(
+                if (theme.showKeyBorders) {
+                    Modifier.border(width = 0.8.dp, color = theme.keyBorderColor, shape = keyShape)
+                } else Modifier
+            )
+    }
 
     Box(
         modifier = decoratedModifier,
@@ -154,7 +152,6 @@ fun KeyboardKeyCap(
             }
 
             KeyAction.Zwnj -> {
-                // Authentic SwiftKey ZWNJ key: semicolon hint centered above crisp 'zwnj' label
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -222,7 +219,6 @@ fun KeyboardKeyCap(
                     keySpec.action is KeyAction.Character
 
                 if (showTopHint) {
-                    // Exact Microsoft SwiftKey vertical centered stack: hint centered directly above main character!
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,

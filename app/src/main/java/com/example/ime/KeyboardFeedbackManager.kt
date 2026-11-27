@@ -8,8 +8,14 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import com.example.domain.model.KeyAction
 import com.example.domain.model.KeyboardSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
-class KeyboardFeedbackManager(private val context: Context) {
+class KeyboardFeedbackManager(context: Context) {
+
+    private val feedbackScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val audioManager: AudioManager? =
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -22,19 +28,24 @@ class KeyboardFeedbackManager(private val context: Context) {
         context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     }
 
+    private val hasVibrator: Boolean = runCatching { vibrator?.hasVibrator() == true }.getOrDefault(false)
+
     fun performKeyFeedback(settings: KeyboardSettings, action: KeyAction) {
-        if (settings.hapticEnabled) {
-            vibrate(settings.hapticDurationMs.toLong())
-        }
-        if (settings.soundEnabled) {
-            playSound(action)
+        if (!settings.hapticEnabled && !settings.soundEnabled) return
+        val doHaptic = settings.hapticEnabled && hasVibrator
+        val duration = settings.hapticDurationMs.toLong()
+        val doSound = settings.soundEnabled
+
+        // Run off Main Thread so Huawei/OEM Vibrator or AudioManager Binder IPC never stutters typing
+        feedbackScope.launch {
+            if (doHaptic) vibrate(duration)
+            if (doSound) playSound(action)
         }
     }
 
     @Suppress("DEPRECATION")
     private fun vibrate(durationMs: Long) {
         val vib = vibrator ?: return
-        if (!vib.hasVibrator()) return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vib.vibrate(

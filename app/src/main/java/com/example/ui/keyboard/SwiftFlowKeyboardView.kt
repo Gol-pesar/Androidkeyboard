@@ -1,16 +1,13 @@
 package com.example.ui.keyboard
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -29,10 +26,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,12 +43,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
@@ -76,8 +73,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 interface KeyboardCallbacks {
     fun onCommitText(text: String, isGlide: Boolean = false, glideDistanceMeters: Float = 0f)
@@ -96,6 +93,33 @@ interface KeyboardCallbacks {
     fun onDeleteClipboard(id: Long)
     fun onOpenAppSettings()
     fun onKeyFeedback(action: KeyAction)
+}
+
+/**
+ * Isolated touch visual state: ONLY [TouchFeedbackOverlay] reads these properties,
+ * so pressing, moving, releasing, or gliding triggers ZERO recompositions of the 46-key grid!
+ */
+@Stable
+private class TouchOverlayState {
+    var pressedKey by mutableStateOf<KeySpec?>(null)
+    var pressedRect by mutableStateOf<Rect?>(null)
+    var longPressPopupKey by mutableStateOf<KeySpec?>(null)
+    var longPressPopupRect by mutableStateOf<Rect?>(null)
+    var highlightedPopupIdx by mutableIntStateOf(0)
+    var isGliding by mutableStateOf(false)
+    val glidePoints = ArrayList<Offset>(64)
+    var glideTick by mutableIntStateOf(0)
+
+    fun reset() {
+        pressedKey = null
+        pressedRect = null
+        longPressPopupKey = null
+        longPressPopupRect = null
+        highlightedPopupIdx = 0
+        isGliding = false
+        glidePoints.clear()
+        glideTick++
+    }
 }
 
 @Composable
@@ -121,12 +145,12 @@ fun SwiftFlowKeyboardView(
 
     // Reset shift state when switching to non-case language
     LaunchedEffect(language) {
-        if (!language.supportsCase) shiftState = ShiftState.OFF
+        if (!language.supportsCase && shiftState != ShiftState.OFF) {
+            shiftState = ShiftState.OFF
+        }
     }
 
-    val spaceLabel = remember(language) {
-        language.nativeName
-    }
+    val spaceLabel = remember(language) { language.nativeName }
 
     val rows: List<List<KeySpec>> = remember(
         language,
@@ -156,11 +180,10 @@ fun SwiftFlowKeyboardView(
         }
     }
 
-    // Main keyboard container with theme background
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
     ) {
         KeyboardBackgroundLayer(
             theme = theme,
@@ -168,7 +191,7 @@ fun SwiftFlowKeyboardView(
         )
 
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Toolbar + 3-slot Smart Prediction Strip
+            // Toolbar + 3-slot Smart Prediction Strip (isolated so predictions never recompose key grid)
             KeyboardToolbarAndSuggestions(
                 theme = theme,
                 settings = settings,
@@ -202,187 +225,181 @@ fun SwiftFlowKeyboardView(
                 onPredictionLongPress = callbacks::onPredictionForgotten
             )
 
-            // Active Toolbar Sub-Panel OR Main Key Grid
-            AnimatedContent(
-                targetState = activePanel,
-                label = "keyboard_panel_switch"
-            ) { panel ->
-                when (panel) {
-                    ToolbarPanel.EMOJI -> {
-                        EmojiAndSymbolsPanel(
-                            theme = theme,
-                            onInsert = { emoji ->
-                                callbacks.onKeyFeedback(KeyAction.Character(emoji))
-                                callbacks.onCommitText(emoji)
-                            },
-                            onBackspace = {
-                                callbacks.onKeyFeedback(KeyAction.Backspace)
-                                callbacks.onBackspace()
-                            },
-                            onClose = { activePanel = ToolbarPanel.NONE }
-                        )
-                    }
+            // Instant panel switching (no AnimatedContent double-tree composition overhead!)
+            when (activePanel) {
+                ToolbarPanel.EMOJI -> {
+                    EmojiAndSymbolsPanel(
+                        theme = theme,
+                        onInsert = { emoji ->
+                            callbacks.onKeyFeedback(KeyAction.Character(emoji))
+                            callbacks.onCommitText(emoji)
+                        },
+                        onBackspace = {
+                            callbacks.onKeyFeedback(KeyAction.Backspace)
+                            callbacks.onBackspace()
+                        },
+                        onClose = { activePanel = ToolbarPanel.NONE }
+                    )
+                }
 
-                    ToolbarPanel.CLIPBOARD -> {
-                        ClipboardPanel(
-                            theme = theme,
-                            items = clipboardItems,
-                            onPaste = { text ->
-                                callbacks.onKeyFeedback(KeyAction.Character(text))
-                                callbacks.onCommitText(text)
-                                activePanel = ToolbarPanel.NONE
-                            },
-                            onTogglePin = callbacks::onToggleClipboardPin,
-                            onDelete = callbacks::onDeleteClipboard,
-                            onAddClip = callbacks::onAddClipboard,
-                            onClose = { activePanel = ToolbarPanel.NONE }
-                        )
-                    }
+                ToolbarPanel.CLIPBOARD -> {
+                    ClipboardPanel(
+                        theme = theme,
+                        items = clipboardItems,
+                        onPaste = { text ->
+                            callbacks.onKeyFeedback(KeyAction.Character(text))
+                            callbacks.onCommitText(text)
+                            activePanel = ToolbarPanel.NONE
+                        },
+                        onTogglePin = callbacks::onToggleClipboardPin,
+                        onDelete = callbacks::onDeleteClipboard,
+                        onAddClip = callbacks::onAddClipboard,
+                        onClose = { activePanel = ToolbarPanel.NONE }
+                    )
+                }
 
-                    ToolbarPanel.THEMES -> {
-                        QuickThemesPanel(
-                            currentTheme = theme,
-                            allThemes = allThemes,
-                            onSelectTheme = callbacks::onSelectTheme,
-                            onClose = { activePanel = ToolbarPanel.NONE }
-                        )
-                    }
+                ToolbarPanel.THEMES -> {
+                    QuickThemesPanel(
+                        currentTheme = theme,
+                        allThemes = allThemes,
+                        onSelectTheme = callbacks::onSelectTheme,
+                        onClose = { activePanel = ToolbarPanel.NONE }
+                    )
+                }
 
-                    ToolbarPanel.CURSOR -> {
-                        CursorControlPanel(
-                            theme = theme,
-                            onCursorAction = { act ->
-                                callbacks.onKeyFeedback(KeyAction.Space)
-                                callbacks.onCursorAction(act)
-                            },
-                            onClose = { activePanel = ToolbarPanel.NONE }
-                        )
-                    }
+                ToolbarPanel.CURSOR -> {
+                    CursorControlPanel(
+                        theme = theme,
+                        onCursorAction = { act ->
+                            callbacks.onKeyFeedback(KeyAction.Space)
+                            callbacks.onCursorAction(act)
+                        },
+                        onClose = { activePanel = ToolbarPanel.NONE }
+                    )
+                }
 
-                    ToolbarPanel.RESIZE -> {
-                        ResizeAndLayoutPanel(
-                            theme = theme,
-                            settings = settings,
-                            onSelectHeight = { h -> callbacks.onUpdateSettings { it.copy(heightPreset = h) } },
-                            onSelectOneHanded = { oh -> callbacks.onUpdateSettings { it.copy(oneHandedMode = oh) } },
-                            onClose = { activePanel = ToolbarPanel.NONE }
-                        )
-                    }
+                ToolbarPanel.RESIZE -> {
+                    ResizeAndLayoutPanel(
+                        theme = theme,
+                        settings = settings,
+                        onSelectHeight = { h -> callbacks.onUpdateSettings { it.copy(heightPreset = h) } },
+                        onSelectOneHanded = { oh -> callbacks.onUpdateSettings { it.copy(oneHandedMode = oh) } },
+                        onClose = { activePanel = ToolbarPanel.NONE }
+                    )
+                }
 
-                    ToolbarPanel.NONE -> {
-                        // One-Handed Wrapper + Interactive Key Grid (ALWAYS LTR for authentic key order!)
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (settings.oneHandedMode == OneHandedMode.RIGHT) {
-                                    OneHandedSideRail(
-                                        theme = theme,
-                                        onFlip = { callbacks.onUpdateSettings { it.copy(oneHandedMode = OneHandedMode.LEFT) } },
-                                        onExpand = { callbacks.onUpdateSettings { it.copy(oneHandedMode = OneHandedMode.OFF) } }
-                                    )
-                                }
-
-                                InteractiveKeyGrid(
-                                    rows = rows,
+                ToolbarPanel.NONE -> {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (settings.oneHandedMode == OneHandedMode.RIGHT) {
+                                OneHandedSideRail(
                                     theme = theme,
-                                    settings = settings,
-                                    layer = layer,
-                                    shiftState = shiftState,
-                                    onDecodeGlide = onDecodeGlide,
-                                    onKeyPressed = { keySpec ->
-                                        callbacks.onKeyFeedback(keySpec.action)
-                                        when (val act = keySpec.action) {
-                                            is KeyAction.Character -> {
-                                                val text = if (shiftState != ShiftState.OFF) keySpec.shiftOutput else keySpec.output
-                                                callbacks.onCommitText(text)
-                                                if (shiftState == ShiftState.SHIFTED) shiftState = ShiftState.OFF
+                                    onFlip = { callbacks.onUpdateSettings { it.copy(oneHandedMode = OneHandedMode.LEFT) } },
+                                    onExpand = { callbacks.onUpdateSettings { it.copy(oneHandedMode = OneHandedMode.OFF) } }
+                                )
+                            }
+
+                            InteractiveKeyGrid(
+                                rows = rows,
+                                theme = theme,
+                                settings = settings,
+                                layer = layer,
+                                shiftState = shiftState,
+                                onDecodeGlide = onDecodeGlide,
+                                onKeyPressed = { keySpec ->
+                                    callbacks.onKeyFeedback(keySpec.action)
+                                    when (keySpec.action) {
+                                        is KeyAction.Character -> {
+                                            val text = if (shiftState != ShiftState.OFF) keySpec.shiftOutput else keySpec.output
+                                            callbacks.onCommitText(text)
+                                            if (shiftState == ShiftState.SHIFTED) shiftState = ShiftState.OFF
+                                        }
+                                        KeyAction.Zwnj -> {
+                                            callbacks.onCommitText("\u200C")
+                                        }
+                                        KeyAction.Shift -> {
+                                            val now = System.currentTimeMillis()
+                                            shiftState = when {
+                                                shiftState == ShiftState.SHIFTED && (now - lastShiftTapMs) < 350L -> ShiftState.CAPS_LOCK
+                                                shiftState == ShiftState.OFF -> ShiftState.SHIFTED
+                                                else -> ShiftState.OFF
                                             }
-                                            KeyAction.Zwnj -> {
-                                                callbacks.onCommitText("\u200C")
+                                            lastShiftTapMs = now
+                                        }
+                                        KeyAction.Backspace -> callbacks.onBackspace()
+                                        KeyAction.Enter -> {
+                                            callbacks.onEnter()
+                                            if (settings.autoCapitalize && language.supportsCase && shiftState == ShiftState.OFF) {
+                                                shiftState = ShiftState.SHIFTED
                                             }
-                                            KeyAction.Shift -> {
-                                                val now = System.currentTimeMillis()
-                                                shiftState = when {
-                                                    shiftState == ShiftState.SHIFTED && (now - lastShiftTapMs) < 350L -> ShiftState.CAPS_LOCK
-                                                    shiftState == ShiftState.OFF -> ShiftState.SHIFTED
-                                                    else -> ShiftState.OFF
-                                                }
-                                                lastShiftTapMs = now
-                                            }
-                                            KeyAction.Backspace -> callbacks.onBackspace()
-                                            KeyAction.Enter -> {
-                                                callbacks.onEnter()
-                                                if (settings.autoCapitalize && language.supportsCase && shiftState == ShiftState.OFF) {
+                                        }
+                                        KeyAction.Space -> {
+                                            val now = System.currentTimeMillis()
+                                            if (settings.doubleSpacePeriod && (now - lastSpaceTapMs) < 320L) {
+                                                callbacks.onBackspace()
+                                                callbacks.onCommitText("${language.periodChar} ")
+                                                lastSpaceTapMs = 0L
+                                                if (settings.autoCapitalize && language.supportsCase) {
                                                     shiftState = ShiftState.SHIFTED
                                                 }
+                                            } else {
+                                                callbacks.onSpace()
+                                                lastSpaceTapMs = now
                                             }
-                                            KeyAction.Space -> {
-                                                val now = System.currentTimeMillis()
-                                                if (settings.doubleSpacePeriod && (now - lastSpaceTapMs) < 320L) {
-                                                    callbacks.onBackspace()
-                                                    callbacks.onCommitText("${language.periodChar} ")
-                                                    lastSpaceTapMs = 0L
-                                                    if (settings.autoCapitalize && language.supportsCase) {
-                                                        shiftState = ShiftState.SHIFTED
-                                                    }
-                                                } else {
-                                                    callbacks.onSpace()
-                                                    lastSpaceTapMs = now
-                                                }
-                                            }
-                                            KeyAction.SwitchToSymbols -> layer = KeyboardLayer.SYMBOLS_1
-                                            KeyAction.SwitchToLetters -> layer = KeyboardLayer.LETTERS
-                                            KeyAction.SwitchSymbolsPage -> {
-                                                layer = if (layer == KeyboardLayer.SYMBOLS_1) {
-                                                    KeyboardLayer.SYMBOLS_2
-                                                } else {
-                                                    KeyboardLayer.SYMBOLS_1
-                                                }
-                                            }
-                                            KeyAction.EmojiToggle -> activePanel = ToolbarPanel.EMOJI
-                                            KeyAction.LanguageSwitch -> callbacks.onCycleLanguage(1)
                                         }
-                                    },
-                                    onCommitSpecial = { text ->
-                                        callbacks.onKeyFeedback(KeyAction.Character(text))
-                                        callbacks.onCommitText(text)
-                                    },
-                                    onGlideCommit = { word, meters ->
-                                        callbacks.onKeyFeedback(KeyAction.Space)
-                                        val finalWord = if (shiftState != ShiftState.OFF) {
-                                            word.replaceFirstChar { it.uppercase() }
-                                        } else word
-                                        callbacks.onCommitText(finalWord, isGlide = true, glideDistanceMeters = meters)
-                                        if (shiftState == ShiftState.SHIFTED) shiftState = ShiftState.OFF
-                                    },
-                                    onDeleteWord = {
-                                        callbacks.onKeyFeedback(KeyAction.Backspace)
-                                        callbacks.onDeleteWord()
-                                    },
-                                    onSpaceSwipe = { dir ->
-                                        callbacks.onKeyFeedback(KeyAction.Space)
-                                        if (settings.spacebarGestureMode == SpacebarGestureMode.SWITCH_LANGUAGE &&
-                                            settings.activeLanguageCodes.size > 1
-                                        ) {
-                                            callbacks.onCycleLanguage(dir)
-                                        } else {
-                                            callbacks.onCursorAction(if (dir > 0) CursorAction.RIGHT else CursorAction.LEFT)
+                                        KeyAction.SwitchToSymbols -> layer = KeyboardLayer.SYMBOLS_1
+                                        KeyAction.SwitchToLetters -> layer = KeyboardLayer.LETTERS
+                                        KeyAction.SwitchSymbolsPage -> {
+                                            layer = if (layer == KeyboardLayer.SYMBOLS_1) {
+                                                KeyboardLayer.SYMBOLS_2
+                                            } else {
+                                                KeyboardLayer.SYMBOLS_1
+                                            }
                                         }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
+                                        KeyAction.EmojiToggle -> activePanel = ToolbarPanel.EMOJI
+                                        KeyAction.LanguageSwitch -> callbacks.onCycleLanguage(1)
+                                    }
+                                },
+                                onCommitSpecial = { text ->
+                                    callbacks.onKeyFeedback(KeyAction.Character(text))
+                                    callbacks.onCommitText(text)
+                                },
+                                onGlideCommit = { word, meters ->
+                                    callbacks.onKeyFeedback(KeyAction.Space)
+                                    val finalWord = if (shiftState != ShiftState.OFF) {
+                                        word.replaceFirstChar { it.uppercase() }
+                                    } else word
+                                    callbacks.onCommitText(finalWord, isGlide = true, glideDistanceMeters = meters)
+                                    if (shiftState == ShiftState.SHIFTED) shiftState = ShiftState.OFF
+                                },
+                                onDeleteWord = {
+                                    callbacks.onKeyFeedback(KeyAction.Backspace)
+                                    callbacks.onDeleteWord()
+                                },
+                                onSpaceSwipe = { dir ->
+                                    callbacks.onKeyFeedback(KeyAction.Space)
+                                    if (settings.spacebarGestureMode == SpacebarGestureMode.SWITCH_LANGUAGE &&
+                                        settings.activeLanguageCodes.size > 1
+                                    ) {
+                                        callbacks.onCycleLanguage(dir)
+                                    } else {
+                                        callbacks.onCursorAction(if (dir > 0) CursorAction.RIGHT else CursorAction.LEFT)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
 
-                                if (settings.oneHandedMode == OneHandedMode.LEFT) {
-                                    OneHandedSideRail(
-                                        theme = theme,
-                                        onFlip = { callbacks.onUpdateSettings { it.copy(oneHandedMode = OneHandedMode.RIGHT) } },
-                                        onExpand = { callbacks.onUpdateSettings { it.copy(oneHandedMode = OneHandedMode.OFF) } }
-                                    )
-                                }
+                            if (settings.oneHandedMode == OneHandedMode.LEFT) {
+                                OneHandedSideRail(
+                                    theme = theme,
+                                    onFlip = { callbacks.onUpdateSettings { it.copy(oneHandedMode = OneHandedMode.RIGHT) } },
+                                    onExpand = { callbacks.onUpdateSettings { it.copy(oneHandedMode = OneHandedMode.OFF) } }
+                                )
                             }
                         }
                     }
@@ -453,7 +470,8 @@ private fun InteractiveKeyGrid(
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val fontFamily = theme.fontStyle.toFontFamily()
+    val fontFamily = remember(theme.fontStyle) { theme.fontStyle.toFontFamily() }
+    val keyShape = remember(theme.keyCornerRadiusDp) { RoundedCornerShape(theme.keyCornerRadiusDp.dp) }
 
     val currentSettings by rememberUpdatedState(settings)
     val currentLayer by rememberUpdatedState(layer)
@@ -464,37 +482,39 @@ private fun InteractiveKeyGrid(
     val currentOnDeleteWord by rememberUpdatedState(onDeleteWord)
     val currentOnSpaceSwipe by rememberUpdatedState(onSpaceSwipe)
 
-    // Key bounding rects relative to grid root
-    val keyRects = remember { mutableStateMapOf<String, Pair<KeySpec, Rect>>() }
-    var gridRootOrigin by remember { mutableStateOf(Offset.Zero) }
+    // Plain non-snapshot structures: ZERO recomposition on layout/positioning!
+    val keyRects = remember { HashMap<String, Pair<KeySpec, Rect>>(64) }
+    val gridRootOrigin = remember { FloatArray(2) }
+    val touchState = remember { TouchOverlayState() }
 
-    // Live touch states
-    var pressedKey by remember { mutableStateOf<KeySpec?>(null) }
-    var pressedRect by remember { mutableStateOf<Rect?>(null) }
-    var longPressPopupKey by remember { mutableStateOf<KeySpec?>(null) }
-    var longPressPopupRect by remember { mutableStateOf<Rect?>(null) }
-    var highlightedPopupIdx by remember { mutableStateOf(0) }
-
-    // Glide/Flow trail states
-    val glidePoints = remember { mutableStateListOf<Offset>() }
-    var isGliding by remember { mutableStateOf(false) }
-
-    // Clear stale key rects when row layout changes
-    LaunchedEffect(rows) {
+    // Synchronously clear stale key rects right before placing a new row layout
+    remember(rows) {
         keyRects.clear()
+        true
     }
 
+    // Zero-allocation hit test using squared float distance
     fun findKeyAt(pos: Offset): Pair<KeySpec, Rect>? {
-        return keyRects.values.firstOrNull { (_, rect) -> rect.contains(pos) }
-            ?: keyRects.values.minByOrNull { (_, rect) ->
-                val cx = rect.center.x
-                val cy = rect.center.y
-                hypot((pos.x - cx).toDouble(), (pos.y - cy).toDouble())
-            }?.takeIf { (_, rect) ->
-                val dx = (pos.x - rect.center.x)
-                val dy = (pos.y - rect.center.y)
-                hypot(dx.toDouble(), dy.toDouble()) < 85.0
+        val px = pos.x
+        val py = pos.y
+        var closest: Pair<KeySpec, Rect>? = null
+        var bestDistSq = 85f * 85f
+        for (entry in keyRects.values) {
+            val rect = entry.second
+            if (px >= rect.left && px <= rect.right && py >= rect.top && py <= rect.bottom) {
+                return entry
             }
+            val cx = (rect.left + rect.right) * 0.5f
+            val cy = (rect.top + rect.bottom) * 0.5f
+            val dx = px - cx
+            val dy = py - cy
+            val distSq = dx * dx + dy * dy
+            if (distSq < bestDistSq) {
+                bestDistSq = distSq
+                closest = entry
+            }
+        }
+        return closest
     }
 
     val rowHeightDp = settings.heightPreset.keyRowHeightDp.dp
@@ -502,12 +522,17 @@ private fun InteractiveKeyGrid(
     Box(
         modifier = modifier
             .onGloballyPositioned { coords ->
-                gridRootOrigin = coords.positionInRoot()
+                val root = coords.positionInRoot()
+                gridRootOrigin[0] = root.x
+                gridRootOrigin[1] = root.y
             }
-            .pointerInput(rows) {
+            // Keyed on Unit so language/layer switches NEVER restart the gesture detector!
+            .pointerInput(Unit) {
                 val glideStartThresholdPx = with(density) { 26.dp.toPx() }
-                val spaceSwipeThresholdPx = with(density) { 42.dp.toPx() }
-                val backspaceSwipeThresholdPx = with(density) { 44.dp.toPx() }
+                val spaceSwipeThresholdPx = with(density) { 22.dp.toPx() }
+                val backspaceSwipeThresholdPx = with(density) { 38.dp.toPx() }
+                val optionWidthPx = with(density) { 40.dp.toPx() }
+                val dpToMeters = 0.0254f / (density.density * 160f)
 
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -515,15 +540,15 @@ private fun InteractiveKeyGrid(
                     val startPos = down.position
                     val hit = findKeyAt(startPos)
                     val initialKey = hit?.first
-                    pressedKey = initialKey
-                    pressedRect = hit?.second
-                    longPressPopupKey = null
-                    longPressPopupRect = null
-                    highlightedPopupIdx = 0
-                    isGliding = false
-                    glidePoints.clear()
+                    touchState.pressedKey = initialKey
+                    touchState.pressedRect = hit?.second
+                    touchState.longPressPopupKey = null
+                    touchState.longPressPopupRect = null
+                    touchState.highlightedPopupIdx = 0
+                    touchState.isGliding = false
+                    touchState.glidePoints.clear()
 
-                    val visitedChars = StringBuilder()
+                    val visitedChars = StringBuilder(16)
                     var totalDistancePx = 0f
                     var lastPos = startPos
                     var spaceSwiped = false
@@ -534,26 +559,26 @@ private fun InteractiveKeyGrid(
                         visitedChars.append(initialKey.output)
                     }
 
-                    // Long-press timer for accent popups OR fast backspace repeat
-                    val longPressJob: Job = scope.launch {
-                        if (initialKey?.action == KeyAction.Backspace) {
-                            delay(380L)
-                            while (pressedKey?.action == KeyAction.Backspace && !backspaceSwiped) {
+                    val longPressJob: Job? = when {
+                        initialKey?.action == KeyAction.Backspace -> scope.launch {
+                            delay(360L)
+                            while (touchState.pressedKey?.action == KeyAction.Backspace && !backspaceSwiped) {
                                 backspaceRepeated = true
                                 currentOnKeyPressed(initialKey)
-                                delay(65L)
-                            }
-                        } else if (initialKey != null && initialKey.longPressOptions.isNotEmpty()) {
-                            delay(380L)
-                            if (!isGliding && pressedKey?.id == initialKey.id) {
-                                longPressPopupKey = initialKey
-                                longPressPopupRect = hit.second
-                                highlightedPopupIdx = 0
+                                delay(60L)
                             }
                         }
+                        initialKey != null && initialKey.longPressOptions.isNotEmpty() -> scope.launch {
+                            delay(360L)
+                            if (!touchState.isGliding && touchState.pressedKey?.id == initialKey.id) {
+                                touchState.longPressPopupKey = initialKey
+                                touchState.longPressPopupRect = hit.second
+                                touchState.highlightedPopupIdx = 0
+                            }
+                        }
+                        else -> null
                     }
 
-                    // Track pointer moves until release
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Main)
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -562,22 +587,25 @@ private fun InteractiveKeyGrid(
                             break
                         }
                         val pos = change.position
-                        val stepDist = hypot((pos.x - lastPos.x).toDouble(), (pos.y - lastPos.y).toDouble()).toFloat()
-                        totalDistancePx += stepDist
+                        val stepDx = pos.x - lastPos.x
+                        val stepDy = pos.y - lastPos.y
+                        totalDistancePx += sqrt(stepDx * stepDx + stepDy * stepDy)
                         lastPos = pos
                         change.consume()
 
-                        // Case A: Long-press accent popup is open -> drag horizontally to pick option!
-                        val popupKey = longPressPopupKey
+                        // Case A: Long-press accent popup is open -> drag horizontally to pick option
+                        val popupKey = touchState.longPressPopupKey
                         if (popupKey != null && popupKey.longPressOptions.isNotEmpty()) {
-                            val optionWidthPx = with(density) { 40.dp.toPx() }
                             val dx = pos.x - startPos.x
                             val deltaIdx = (dx / optionWidthPx).roundToInt()
-                            highlightedPopupIdx = deltaIdx.coerceIn(0, popupKey.longPressOptions.lastIndex)
+                            val clamped = deltaIdx.coerceIn(0, popupKey.longPressOptions.lastIndex)
+                            if (touchState.highlightedPopupIdx != clamped) {
+                                touchState.highlightedPopupIdx = clamped
+                            }
                             continue
                         }
 
-                        // Case B: Spacebar swipe gesture (switch language or cursor move)
+                        // Case B: Spacebar swipe gesture (instant language switch or cursor move)
                         if (initialKey?.action == KeyAction.Space) {
                             val dx = pos.x - startPos.x
                             if (!spaceSwiped && abs(dx) > spaceSwipeThresholdPx) {
@@ -592,30 +620,33 @@ private fun InteractiveKeyGrid(
                             val dx = pos.x - startPos.x
                             if (!backspaceSwiped && dx < -backspaceSwipeThresholdPx) {
                                 backspaceSwiped = true
-                                longPressJob.cancel()
+                                longPressJob?.cancel()
                                 currentOnDeleteWord()
                             }
                             continue
                         }
 
-                        // Case D: SwiftKey Flow Glide Typing across letter keys!
+                        // Case D: SwiftKey Flow Glide Typing across letter keys (draw-phase only!)
                         if (currentSettings.glideTypingEnabled &&
                             currentLayer == KeyboardLayer.LETTERS &&
                             initialKey?.action is KeyAction.Character &&
                             !initialKey.isSpecial
                         ) {
-                            if (!isGliding && totalDistancePx > glideStartThresholdPx) {
-                                isGliding = true
-                                longPressJob.cancel()
-                                glidePoints.add(startPos)
+                            if (!touchState.isGliding && totalDistancePx > glideStartThresholdPx) {
+                                touchState.isGliding = true
+                                longPressJob?.cancel()
+                                touchState.glidePoints.add(startPos)
                             }
-                            if (isGliding) {
-                                glidePoints.add(pos)
-                                if (glidePoints.size > 48) glidePoints.removeAt(0)
+                            if (touchState.isGliding) {
+                                touchState.glidePoints.add(pos)
+                                if (touchState.glidePoints.size > 48) {
+                                    touchState.glidePoints.removeAt(0)
+                                }
+                                touchState.glideTick++
                                 val over = findKeyAt(pos)?.first
                                 if (over != null && over.action is KeyAction.Character && !over.isSpecial) {
                                     val ch = over.output
-                                    if (visitedChars.isEmpty() || visitedChars.last().toString() != ch) {
+                                    if (visitedChars.isEmpty() || visitedChars[visitedChars.length - 1].toString() != ch) {
                                         visitedChars.append(ch)
                                     }
                                 }
@@ -623,22 +654,22 @@ private fun InteractiveKeyGrid(
                         }
                     }
 
-                    longPressJob.cancel()
+                    longPressJob?.cancel()
 
-                    // Pointer lifted -> commit action
-                    val activePopup = longPressPopupKey
+                    // Pointer lifted -> commit action immediately
+                    val activePopup = touchState.longPressPopupKey
                     when {
                         activePopup != null && activePopup.longPressOptions.isNotEmpty() -> {
-                            val chosen = activePopup.longPressOptions.getOrElse(highlightedPopupIdx) {
+                            val chosen = activePopup.longPressOptions.getOrElse(touchState.highlightedPopupIdx) {
                                 activePopup.longPressOptions.first()
                             }
                             currentOnCommitSpecial(chosen)
                         }
 
-                        isGliding -> {
+                        touchState.isGliding -> {
                             val pathStr = visitedChars.toString()
                             val decoded = currentOnDecodeGlide(pathStr)
-                            val meters = (totalDistancePx / (density.density * 160f)) * 0.0254f
+                            val meters = totalDistancePx * dpToMeters
                             if (!decoded.isNullOrBlank()) {
                                 currentOnGlideCommit(decoded, meters)
                             } else if (initialKey != null) {
@@ -655,16 +686,11 @@ private fun InteractiveKeyGrid(
                         }
                     }
 
-                    pressedKey = null
-                    pressedRect = null
-                    longPressPopupKey = null
-                    longPressPopupRect = null
-                    isGliding = false
-                    glidePoints.clear()
+                    touchState.reset()
                 }
             }
     ) {
-        // Key Rows
+        // Static Key Rows: ZERO snapshot reads of touchState -> NEVER recomposes on tap/drag/glide!
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -673,6 +699,7 @@ private fun InteractiveKeyGrid(
         ) {
             rows.forEachIndexed { rowIndex, rowKeys ->
                 val isMiddleEnglishRow = rowKeys.size == 9 && layer == KeyboardLayer.LETTERS
+                val rowH = if (rowIndex == 0 && settings.showNumberRow && layer == KeyboardLayer.LETTERS) 38.dp else rowHeightDp
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -684,17 +711,18 @@ private fun InteractiveKeyGrid(
                         KeyboardKeyCap(
                             keySpec = keySpec,
                             theme = theme,
+                            keyShape = keyShape,
+                            fontFamily = fontFamily,
                             shiftState = shiftState,
                             showSecondaryHint = settings.showSecondaryHints,
-                            isPressed = pressedKey?.id == keySpec.id && !isGliding,
                             modifier = Modifier
                                 .weight(keySpec.weight)
-                                .height(if (rowIndex == 0 && settings.showNumberRow && layer == KeyboardLayer.LETTERS) 38.dp else rowHeightDp)
+                                .height(rowH)
                                 .testTag("key_${keySpec.id}")
                                 .onGloballyPositioned { coords ->
                                     val rootPos = coords.positionInRoot()
-                                    val localLeft = rootPos.x - gridRootOrigin.x
-                                    val localTop = rootPos.y - gridRootOrigin.y
+                                    val localLeft = rootPos.x - gridRootOrigin[0]
+                                    val localTop = rootPos.y - gridRootOrigin[1]
                                     keyRects[keySpec.id] = keySpec to Rect(
                                         left = localLeft,
                                         top = localTop,
@@ -708,23 +736,72 @@ private fun InteractiveKeyGrid(
             }
         }
 
-        // Glowing Glide / Flow Trail Canvas Overlay
-        if (isGliding && glidePoints.size >= 2) {
-            GlideTrailOverlay(
-                points = glidePoints.toList(),
-                trailColor = theme.glideTrailColor,
+        // Isolated Touch Feedback Overlay (pressed highlight + preview bubble + long-press popup + glide canvas)
+        TouchFeedbackOverlay(
+            touchState = touchState,
+            theme = theme,
+            keyShape = keyShape,
+            fontFamily = fontFamily,
+            shiftState = shiftState,
+            showKeyPopup = settings.showKeyPopup,
+            modifier = Modifier
+                .matchParentSize()
+                .zIndex(5f)
+        )
+    }
+}
+
+@Composable
+private fun TouchFeedbackOverlay(
+    touchState: TouchOverlayState,
+    theme: KeyboardThemeConfig,
+    keyShape: RoundedCornerShape,
+    fontFamily: FontFamily,
+    shiftState: ShiftState,
+    showKeyPopup: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val isGliding = touchState.isGliding
+    val pKey = touchState.pressedKey
+    val pRect = touchState.pressedRect
+    val lpKey = touchState.longPressPopupKey
+    val lpRect = touchState.longPressPopupRect
+
+    Box(modifier = modifier) {
+        // 1. Lightweight Pressed Key Highlight Overlay (avoids recomposing all 46 keys!)
+        if (!isGliding && pKey != null && pRect != null) {
+            val highlightColor = if (theme.isBorderlessFlat) {
+                theme.keyTextColor.copy(alpha = 0.16f)
+            } else if (pKey.isAccent) {
+                theme.accentKeyColor.copy(alpha = 0.32f)
+            } else {
+                theme.accentKeyColor.copy(alpha = 0.24f)
+            }
+            val wDp = with(density) { pRect.width.toDp() }
+            val hDp = with(density) { pRect.height.toDp() }
+            Box(
                 modifier = Modifier
-                    .matchParentSize()
-                    .zIndex(5f)
+                    .offset { IntOffset(pRect.left.roundToInt(), pRect.top.roundToInt()) }
+                    .size(width = wDp, height = hDp)
+                    .background(highlightColor, keyShape)
             )
         }
 
-        // Floating Keypress Preview Bubble (SwiftKey Signature Detail)
-        val pKey = pressedKey
-        val pRect = pressedRect
-        if (settings.showKeyPopup &&
+        // 2. Glowing Glide / Flow Trail Canvas Overlay (draw-phase only!)
+        if (isGliding) {
+            GlideTrailOverlay(
+                points = touchState.glidePoints,
+                tickProvider = { touchState.glideTick },
+                trailColor = theme.glideTrailColor,
+                modifier = Modifier.matchParentSize()
+            )
+        }
+
+        // 3. Floating Keypress Preview Bubble
+        if (showKeyPopup &&
             !isGliding &&
-            longPressPopupKey == null &&
+            lpKey == null &&
             pKey != null &&
             pRect != null &&
             pKey.action is KeyAction.Character &&
@@ -732,14 +809,14 @@ private fun InteractiveKeyGrid(
         ) {
             val bubbleWidthPx = with(density) { 48.dp.toPx() }
             val bubbleHeightPx = with(density) { 54.dp.toPx() }
-            val xOffset = (pRect.center.x - bubbleWidthPx / 2f).roundToInt().coerceAtLeast(4)
+            val xOffset = (pRect.center.x - bubbleWidthPx * 0.5f).roundToInt().coerceAtLeast(4)
             val yOffset = (pRect.top - bubbleHeightPx - with(density) { 6.dp.toPx() }).roundToInt()
             val labelText = if (shiftState != ShiftState.OFF) pKey.shiftLabel else pKey.label
 
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = if (theme.isBorderlessFlat) theme.suggestionHighlightColor else theme.accentKeyColor,
-                shadowElevation = 6.dp,
+                shadowElevation = 4.dp,
                 modifier = Modifier
                     .offset { IntOffset(xOffset, yOffset) }
                     .size(width = 48.dp, height = 54.dp)
@@ -762,22 +839,21 @@ private fun InteractiveKeyGrid(
             }
         }
 
-        // Floating Long-Press Accent / Symbol Popup Picker
-        val lpKey = longPressPopupKey
-        val lpRect = longPressPopupRect
+        // 4. Floating Long-Press Accent / Symbol Popup Picker
         if (lpKey != null && lpRect != null && lpKey.longPressOptions.isNotEmpty()) {
             val count = lpKey.longPressOptions.size
             val itemW = 38.dp
             val totalW = itemW * count + 12.dp
             val totalWPx = with(density) { totalW.toPx() }
             val popupHPx = with(density) { 48.dp.toPx() }
-            val xOffset = (lpRect.center.x - totalWPx / 2f).roundToInt().coerceAtLeast(6)
+            val xOffset = (lpRect.center.x - totalWPx * 0.5f).roundToInt().coerceAtLeast(6)
             val yOffset = (lpRect.top - popupHPx - with(density) { 8.dp.toPx() }).roundToInt()
+            val highlightedIdx = touchState.highlightedPopupIdx
 
             Row(
                 modifier = Modifier
                     .offset { IntOffset(xOffset, yOffset) }
-                    .shadow(8.dp, RoundedCornerShape(12.dp))
+                    .shadow(6.dp, RoundedCornerShape(12.dp))
                     .clip(RoundedCornerShape(12.dp))
                     .background(theme.toolbarColor)
                     .border(1.dp, theme.accentKeyColor, RoundedCornerShape(12.dp))
@@ -787,7 +863,7 @@ private fun InteractiveKeyGrid(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 lpKey.longPressOptions.forEachIndexed { idx, opt ->
-                    val isSelected = idx == highlightedPopupIdx
+                    val isSelected = idx == highlightedIdx
                     Box(
                         modifier = Modifier
                             .size(width = 36.dp, height = 40.dp)

@@ -17,11 +17,16 @@ import com.example.domain.model.KeyboardThemeConfig
 import com.example.domain.model.PredictionCandidate
 import com.example.domain.model.TypingStats
 import com.example.ui.keyboard.CursorAction
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -37,11 +42,8 @@ class KeyboardAppViewModel(application: Application) : AndroidViewModel(applicat
     val predictionEngine = container.predictionEngine
     val feedbackManager = container.feedbackManager
 
-    val settings: StateFlow<KeyboardSettings> = repository.settings.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5_000),
-        KeyboardSettings()
-    )
+    // Direct 0ms in-memory StateFlow from repository
+    val settings: StateFlow<KeyboardSettings> = repository.settings
 
     val activeTheme: StateFlow<KeyboardThemeConfig> = repository.activeTheme.stateIn(
         viewModelScope,
@@ -98,18 +100,31 @@ class KeyboardAppViewModel(application: Application) : AndroidViewModel(applicat
     private val _sandboxSelectionAll = MutableStateFlow(false)
     val sandboxSelectionAll: StateFlow<Boolean> = _sandboxSelectionAll.asStateFlow()
 
+    private val shortcutMapFlow = clipboardItems
+        .map { items ->
+            buildMap {
+                for (item in items) {
+                    val sc = item.shortcut?.trim()
+                    if (!sc.isNullOrEmpty()) put(sc.lowercase(), item.content)
+                }
+            }
+        }
+        .distinctUntilChanged()
+
+    private val sandboxTextCursorFlow = combine(_sandboxText, _sandboxCursor) { text, cursor -> text to cursor }
+
     val sandboxPredictions: StateFlow<List<PredictionCandidate>> = combine(
-        _sandboxText,
-        _sandboxCursor,
+        sandboxTextCursorFlow,
         settings,
         learnedWords,
-        bigrams
-    ) { text, cursor, s, learned, bgs ->
+        bigrams,
+        shortcutMapFlow
+    ) { (text, cursor), s, learned, bgs, shortcuts ->
         val safeCursor = cursor.coerceIn(0, text.length)
         val before = text.substring(0, safeCursor)
         val (currentWord, prevWord) = extractWords(before)
-        val shortcutMatch = if (currentWord.length >= 2) {
-            repository.findClipboardShortcut(currentWord)?.content
+        val shortcutMatch = if (currentWord.length >= 2 && shortcuts.isNotEmpty()) {
+            shortcuts[currentWord.lowercase()]
         } else null
         predictionEngine.predict(
             currentWord = currentWord,
@@ -119,10 +134,18 @@ class KeyboardAppViewModel(application: Application) : AndroidViewModel(applicat
             learnedBigrams = bgs,
             shortcutMatch = shortcutMatch
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }
+        .conflate()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
         refreshImeStatus()
+    }
+
+    override fun onCleared() {
+        repository.flushStatsNow()
+        super.onCleared()
     }
 
     fun refreshImeStatus() {
@@ -145,23 +168,23 @@ class KeyboardAppViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun updateSettings(transform: (KeyboardSettings) -> KeyboardSettings) {
-        viewModelScope.launch { repository.updateSettings(transform) }
+        repository.updateSettingsInstant(transform)
     }
 
     fun selectTheme(themeId: String) {
-        viewModelScope.launch { repository.selectTheme(themeId) }
+        repository.updateSettingsInstant { it.copy(activeThemeId = themeId) }
     }
 
     fun saveCustomTheme(theme: KeyboardThemeConfig) {
-        viewModelScope.launch { repository.saveCustomTheme(theme) }
+        viewModelScope.launch(Dispatchers.IO) { repository.saveCustomTheme(theme) }
     }
 
     fun deleteCustomTheme(themeId: String) {
-        viewModelScope.launch { repository.deleteCustomTheme(themeId) }
+        viewModelScope.launch(Dispatchers.IO) { repository.deleteCustomTheme(themeId) }
     }
 
     fun cycleLanguage(direction: Int) {
-        viewModelScope.launch { repository.cycleLanguage(direction) }
+        repository.cycleLanguageInstant(direction)
     }
 
     fun toggleLanguageActive(code: String) {
@@ -173,31 +196,31 @@ class KeyboardAppViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun addClipboardClip(content: String, shortcut: String? = null, pinned: Boolean = false) {
-        viewModelScope.launch { repository.addClipboardClip(content, shortcut, pinned) }
+        viewModelScope.launch(Dispatchers.IO) { repository.addClipboardClip(content, shortcut, pinned) }
     }
 
     fun toggleClipboardPin(item: ClipboardItemEntity) {
-        viewModelScope.launch { repository.toggleClipboardPin(item.id, item.isPinned) }
+        viewModelScope.launch(Dispatchers.IO) { repository.toggleClipboardPin(item.id, item.isPinned) }
     }
 
     fun deleteClipboardItem(id: Long) {
-        viewModelScope.launch { repository.deleteClipboardItem(id) }
+        viewModelScope.launch(Dispatchers.IO) { repository.deleteClipboardItem(id) }
     }
 
     fun clearUnpinnedClipboard() {
-        viewModelScope.launch { repository.clearUnpinnedClipboard() }
+        viewModelScope.launch(Dispatchers.IO) { repository.clearUnpinnedClipboard() }
     }
 
     fun clearLearnedDictionary() {
-        viewModelScope.launch { repository.clearLearnedDictionary() }
+        viewModelScope.launch(Dispatchers.IO) { repository.clearLearnedDictionary() }
     }
 
     fun resetStats() {
-        viewModelScope.launch { repository.resetStats() }
+        viewModelScope.launch(Dispatchers.IO) { repository.resetStats() }
     }
 
     fun forgetWord(word: String) {
-        viewModelScope.launch { repository.forgetWord(word) }
+        viewModelScope.launch(Dispatchers.IO) { repository.forgetWord(word) }
     }
 
     // --- Sandbox Typing Operations ---
@@ -238,13 +261,11 @@ class KeyboardAppViewModel(application: Application) : AndroidViewModel(applicat
             _sandboxCursor.value = before.length + insertion.length
             val (_, prevWord) = extractWords(before)
             learnIfAllowed(text, prevWord)
-            viewModelScope.launch {
-                repository.recordStats(wordsDelta = 1, flowWordsDelta = 1, flowMetersDelta = glideDistanceMeters)
-            }
+            repository.recordStats(wordsDelta = 1, flowWordsDelta = 1, flowMetersDelta = glideDistanceMeters)
         } else {
             _sandboxText.value = before + text + after
             _sandboxCursor.value = cur + text.length
-            viewModelScope.launch { repository.recordStats(keystrokesDelta = 1) }
+            repository.recordStats(keystrokesDelta = 1)
         }
     }
 
@@ -269,17 +290,15 @@ class KeyboardAppViewModel(application: Application) : AndroidViewModel(applicat
             _sandboxText.value = replacedBefore + after
             _sandboxCursor.value = replacedBefore.length
             learnIfAllowed(primary.text, prevWord)
-            viewModelScope.launch {
-                repository.recordStats(keystrokesDelta = 1, wordsDelta = 1, autoCorrectsDelta = 1)
-            }
+            repository.recordStats(keystrokesDelta = 1, wordsDelta = 1, autoCorrectsDelta = 1)
         } else {
             _sandboxText.value = "$before $after"
             _sandboxCursor.value = cur + 1
             if (typed.isNotBlank()) {
                 learnIfAllowed(typed, prevWord)
-                viewModelScope.launch { repository.recordStats(keystrokesDelta = 1, wordsDelta = 1) }
+                repository.recordStats(keystrokesDelta = 1, wordsDelta = 1)
             } else {
-                viewModelScope.launch { repository.recordStats(keystrokesDelta = 1) }
+                repository.recordStats(keystrokesDelta = 1)
             }
         }
     }
@@ -338,7 +357,7 @@ class KeyboardAppViewModel(application: Application) : AndroidViewModel(applicat
         if (!candidate.isEmoji) {
             learnIfAllowed(candidate.text, prevWord)
         }
-        viewModelScope.launch { repository.recordStats(wordsDelta = 1, predictionsDelta = 1) }
+        repository.recordStats(wordsDelta = 1, predictionsDelta = 1)
     }
 
     fun sandboxCursorAction(action: CursorAction) {
@@ -384,21 +403,30 @@ class KeyboardAppViewModel(application: Application) : AndroidViewModel(applicat
     private fun learnIfAllowed(word: String, prevWord: String?) {
         val s = settings.value
         if (s.incognitoMode) return
-        viewModelScope.launch {
-            repository.learnWord(word, prevWord, s.currentLanguageCode)
-        }
+        repository.learnWordAsync(word, prevWord, s.currentLanguageCode)
     }
 
+    // Zero-regex reverse scan for fast word extraction
     private fun extractWords(beforeCursor: String): Pair<String, String?> {
         if (beforeCursor.isEmpty()) return "" to null
         val endsWithSpace = beforeCursor.last().isWhitespace()
-        val tokens = beforeCursor.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        var end = beforeCursor.length
+        while (end > 0 && beforeCursor[end - 1].isWhitespace()) end--
+        if (end == 0) return "" to null
+        var start = end
+        while (start > 0 && !beforeCursor[start - 1].isWhitespace()) start--
+        val lastToken = beforeCursor.substring(start, end)
         return if (endsWithSpace) {
-            "" to tokens.lastOrNull()
+            "" to lastToken
         } else {
-            val curr = tokens.lastOrNull().orEmpty()
-            val prev = if (tokens.size >= 2) tokens[tokens.size - 2] else null
-            curr to prev
+            var prevEnd = start
+            while (prevEnd > 0 && beforeCursor[prevEnd - 1].isWhitespace()) prevEnd--
+            val prev = if (prevEnd > 0) {
+                var prevStart = prevEnd
+                while (prevStart > 0 && !beforeCursor[prevStart - 1].isWhitespace()) prevStart--
+                beforeCursor.substring(prevStart, prevEnd)
+            } else null
+            lastToken to prev
         }
     }
 }

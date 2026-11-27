@@ -17,6 +17,7 @@ import com.example.domain.model.OneHandedMode
 import com.example.domain.model.SpacebarGestureMode
 import com.example.domain.model.TypingStats
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 private val Context.keyboardDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -91,7 +92,7 @@ class KeyboardPreferences(private val context: Context) {
             incognitoMode = p[Keys.INCOGNITO_MODE] ?: false,
             toolbarExpanded = p[Keys.TOOLBAR_EXPANDED] ?: true
         )
-    }
+    }.distinctUntilChanged()
 
     val statsFlow: Flow<TypingStats> = context.keyboardDataStore.data.map { p ->
         TypingStats(
@@ -102,7 +103,7 @@ class KeyboardPreferences(private val context: Context) {
             predictionsAccepted = p[Keys.STAT_PREDICTIONS] ?: 0L,
             autoCorrections = p[Keys.STAT_AUTOCORRECTS] ?: 0L
         )
-    }
+    }.distinctUntilChanged()
 
     suspend fun updateSettings(transform: (KeyboardSettings) -> KeyboardSettings) {
         context.keyboardDataStore.edit { prefs ->

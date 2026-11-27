@@ -1,11 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +34,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +58,7 @@ import com.example.domain.model.PredictionCandidate
 import com.example.ui.keyboard.KeyboardCallbacks
 import com.example.ui.keyboard.SwiftFlowKeyboardView
 import com.example.ui.viewmodel.ImeStatus
+import kotlinx.coroutines.delay
 
 @Composable
 fun HomeSandboxScreen(
@@ -89,13 +86,12 @@ fun HomeSandboxScreen(
         KeyboardLanguage.fromCode(settings.currentLanguageCode)
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "cursor_blink")
-    val cursorAlpha by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
-        label = "cursor_alpha"
-    )
+    // Remember stable wrapped callbacks so SwiftFlowKeyboardView never recomposes due to callback identity churn
+    val stableCallbacks = remember(callbacks, onNavigateToSettings) {
+        object : KeyboardCallbacks by callbacks {
+            override fun onOpenAppSettings() = onNavigateToSettings()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -343,34 +339,11 @@ fun HomeSandboxScreen(
                                 )
                             }
                         } else {
-                            val safeCursor = sandboxCursor.coerceIn(0, sandboxText.length)
-                            val highlightBg = MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)
-                            val cursorColor = MaterialTheme.colorScheme.secondary.copy(alpha = cursorAlpha)
-
-                            val annotated = buildAnnotatedString {
-                                if (sandboxSelectionAll) {
-                                    withStyle(SpanStyle(background = highlightBg)) {
-                                        append(sandboxText)
-                                    }
-                                } else {
-                                    append(sandboxText.substring(0, safeCursor))
-                                    withStyle(SpanStyle(color = cursorColor, fontWeight = FontWeight.Medium)) {
-                                        append("|")
-                                    }
-                                    append(sandboxText.substring(safeCursor))
-                                }
-                            }
-
-                            Text(
-                                text = annotated,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize = 17.sp,
-                                    lineHeight = 27.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("sandbox_text_output")
+                            // Isolated blinking text scope -> zero recomposition of keyboard when blinking!
+                            SandboxTextDisplay(
+                                sandboxText = sandboxText,
+                                sandboxCursor = sandboxCursor,
+                                sandboxSelectionAll = sandboxSelectionAll
                             )
                         }
                     }
@@ -393,10 +366,55 @@ fun HomeSandboxScreen(
             predictions = predictions,
             clipboardItems = clipboardItems,
             onDecodeGlide = onDecodeGlide,
-            callbacks = object : KeyboardCallbacks by callbacks {
-                override fun onOpenAppSettings() = onNavigateToSettings()
-            },
+            callbacks = stableCallbacks,
             modifier = Modifier.testTag("embedded_swiftflow_keyboard")
         )
     }
+}
+
+@Composable
+private fun SandboxTextDisplay(
+    sandboxText: String,
+    sandboxCursor: Int,
+    sandboxSelectionAll: Boolean
+) {
+    var cursorVisible by remember { mutableStateOf(true) }
+
+    LaunchedEffect(sandboxText, sandboxCursor) {
+        cursorVisible = true
+        while (true) {
+            delay(550L)
+            cursorVisible = !cursorVisible
+        }
+    }
+
+    val safeCursor = sandboxCursor.coerceIn(0, sandboxText.length)
+    val highlightBg = MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)
+    val cursorColor = if (cursorVisible) MaterialTheme.colorScheme.secondary else Color.Transparent
+
+    val annotated = buildAnnotatedString {
+        if (sandboxSelectionAll) {
+            withStyle(SpanStyle(background = highlightBg)) {
+                append(sandboxText)
+            }
+        } else {
+            append(sandboxText.substring(0, safeCursor))
+            withStyle(SpanStyle(color = cursorColor, fontWeight = FontWeight.Medium)) {
+                append("|")
+            }
+            append(sandboxText.substring(safeCursor))
+        }
+    }
+
+    Text(
+        text = annotated,
+        style = MaterialTheme.typography.bodyLarge.copy(
+            fontSize = 17.sp,
+            lineHeight = 27.sp
+        ),
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("sandbox_text_output")
+    )
 }

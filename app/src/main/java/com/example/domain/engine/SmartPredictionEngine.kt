@@ -9,6 +9,20 @@ import kotlin.math.min
 
 class SmartPredictionEngine {
 
+    private data class IndexedWord(val original: String, val lower: String, val rankBoost: Int)
+
+    // Pre-indexed once at startup so predict() allocates almost zero strings!
+    private val indexedDicts: Map<String, List<IndexedWord>> =
+        MultilingualDictionaries.wordsByLanguage.mapValues { (_, list) ->
+            list.mapIndexed { idx, w ->
+                IndexedWord(
+                    original = w,
+                    lower = w.lowercase(),
+                    rankBoost = (list.size - idx).coerceAtLeast(0) / 5
+                )
+            }
+        }
+
     fun predict(
         currentWord: String,
         previousWord: String?,
@@ -18,9 +32,8 @@ class SmartPredictionEngine {
         shortcutMatch: String? = null
     ): List<PredictionCandidate> {
         val activeLangs = settings.activeLanguageCodes.ifEmpty { listOf(settings.currentLanguageCode) }
-        val results = mutableListOf<PredictionCandidate>()
+        val results = ArrayList<PredictionCandidate>(4)
 
-        // 1. Text shortcut match from clipboard snippets takes top priority!
         if (!shortcutMatch.isNullOrBlank()) {
             results.add(
                 PredictionCandidate(
@@ -32,15 +45,12 @@ class SmartPredictionEngine {
             )
         }
 
-        // 2. Empty current word -> Bigram next-word prediction!
         if (currentWord.isBlank()) {
             val prev = previousWord?.trim()?.lowercase()
             if (!prev.isNullOrBlank()) {
-                learnedBigrams
-                    .filter { it.previousWord.equals(prev, ignoreCase = true) && it.languageCode in activeLangs }
-                    .sortedByDescending { it.frequency }
-                    .take(3)
-                    .forEach { bg ->
+                for (bg in learnedBigrams) {
+                    if (results.size >= 3) break
+                    if (bg.languageCode in activeLangs && bg.previousWord.equals(prev, ignoreCase = true)) {
                         if (results.none { it.text == bg.nextWord }) {
                             results.add(
                                 PredictionCandidate(
@@ -51,9 +61,10 @@ class SmartPredictionEngine {
                             )
                         }
                     }
+                }
 
                 MultilingualDictionaries.staticBigrams[prev]?.forEach { next ->
-                    if (results.none { it.text == next }) {
+                    if (results.size < 3 && results.none { it.text == next }) {
                         results.add(
                             PredictionCandidate(
                                 text = next,
@@ -64,7 +75,7 @@ class SmartPredictionEngine {
                     }
                 }
 
-                if (settings.emojiPredictionsEnabled) {
+                if (settings.emojiPredictionsEnabled && results.size < 3) {
                     MultilingualDictionaries.emojiTriggers[prev]?.let { emoji ->
                         if (results.none { it.text == emoji }) {
                             results.add(
@@ -79,40 +90,42 @@ class SmartPredictionEngine {
                 }
             }
 
-            // Default starter words if still fewer than 3 slots
-            val safeStarters = when (settings.currentLanguageCode) {
-                "fa" -> listOf("سلام", "خوبی", "ممنون")
-                "ar" -> listOf("السلام", "مرحبا", "شكرا")
-                "tr" -> listOf("Merhaba", "Nasılsın", "Teşekkürler")
-                "fr" -> listOf("Bonjour", "Merci", "Salut")
-                "de" -> listOf("Hallo", "Danke", "Guten")
-                "es" -> listOf("Hola", "Gracias", "Buenos")
-                "ru" -> listOf("Привет", "Спасибо", "Хорошо")
-                else -> listOf("Hello", "Thanks", "Great")
-            }
-            safeStarters.forEach { word ->
-                if (results.size < 3 && results.none { it.text.equals(word, ignoreCase = true) }) {
-                    results.add(
-                        PredictionCandidate(
-                            text = word,
-                            isPrimary = results.isEmpty(),
-                            sourceLanguageCode = settings.currentLanguageCode
+            if (results.size < 3) {
+                val safeStarters = when (settings.currentLanguageCode) {
+                    "fa" -> listOf("سلام", "چطوری", "من")
+                    "ar" -> listOf("السلام", "مرحبا", "شكرا")
+                    "tr" -> listOf("Merhaba", "Nasılsın", "Teşekkürler")
+                    "fr" -> listOf("Bonjour", "Merci", "Salut")
+                    "de" -> listOf("Hallo", "Danke", "Guten")
+                    "es" -> listOf("Hola", "Gracias", "Buenos")
+                    "ru" -> listOf("Привет", "Спасибо", "Хорошо")
+                    else -> listOf("Hello", "Thanks", "Great")
+                }
+                for (word in safeStarters) {
+                    if (results.size >= 3) break
+                    if (results.none { it.text.equals(word, ignoreCase = true) }) {
+                        results.add(
+                            PredictionCandidate(
+                                text = word,
+                                isPrimary = results.isEmpty(),
+                                sourceLanguageCode = settings.currentLanguageCode
+                            )
                         )
-                    )
+                    }
                 }
             }
-            return orderSwiftKeySlots(results.take(3))
+            return orderSwiftKeySlots(results)
         }
 
         val query = currentWord.trim()
         val queryLower = query.lowercase()
-        val isCapitalized = query.firstOrNull()?.isUpperCase() == true
+        val queryLen = queryLower.length
+        val isCapitalized = query[0].isUpperCase()
 
-        // 3. Smart Finglish -> Persian Transliteration if Persian is active & user types Latin!
         if (settings.smartFinglishEnabled && "fa" in activeLangs && isLatinWord(queryLower)) {
             val exactFinglish = MultilingualDictionaries.finglishToPersian[queryLower]
             if (exactFinglish != null) {
-                exactFinglish.forEach { faWord ->
+                for (faWord in exactFinglish) {
                     results.add(
                         PredictionCandidate(
                             text = faWord,
@@ -123,13 +136,11 @@ class SmartPredictionEngine {
                         )
                     )
                 }
-            } else if (queryLower.length >= 2) {
-                MultilingualDictionaries.finglishToPersian.entries
-                    .filter { it.key.startsWith(queryLower) }
-                    .sortedBy { it.key.length }
-                    .take(2)
-                    .forEach { entry ->
-                        val faWord = entry.value.first()
+            } else if (queryLen >= 2) {
+                var added = 0
+                for ((k, v) in MultilingualDictionaries.finglishToPersian) {
+                    if (k.startsWith(queryLower)) {
+                        val faWord = v[0]
                         if (results.none { it.text == faWord }) {
                             results.add(
                                 PredictionCandidate(
@@ -139,83 +150,111 @@ class SmartPredictionEngine {
                                     sourceLanguageCode = "fa"
                                 )
                             )
+                            if (++added >= 2) break
                         }
                     }
+                }
             }
         }
 
-        // 4. Score candidates across active languages (simultaneous multilingual!)
-        val languagesToSearch = if (settings.autoDetectLanguage) {
-            activeLangs
-        } else {
-            listOf(settings.currentLanguageCode)
+        val languagesToSearch = if (settings.autoDetectLanguage) activeLangs else listOf(settings.currentLanguageCode)
+
+        var best1Word: String? = null
+        var best1Score = Int.MIN_VALUE
+        var best1Lang = settings.currentLanguageCode
+
+        var best2Word: String? = null
+        var best2Score = Int.MIN_VALUE
+        var best2Lang = settings.currentLanguageCode
+
+        var best3Word: String? = null
+        var best3Score = Int.MIN_VALUE
+        var best3Lang = settings.currentLanguageCode
+
+        fun consider(word: String, score: Int, lang: String) {
+            if (word.equals(best1Word, ignoreCase = true)) {
+                if (score > best1Score) best1Score = score
+                return
+            }
+            if (word.equals(best2Word, ignoreCase = true)) {
+                if (score > best2Score) best2Score = score
+                return
+            }
+            if (word.equals(best3Word, ignoreCase = true)) {
+                if (score > best3Score) best3Score = score
+                return
+            }
+            when {
+                score > best1Score -> {
+                    best3Word = best2Word; best3Score = best2Score; best3Lang = best2Lang
+                    best2Word = best1Word; best2Score = best1Score; best2Lang = best1Lang
+                    best1Word = word; best1Score = score; best1Lang = lang
+                }
+                score > best2Score -> {
+                    best3Word = best2Word; best3Score = best2Score; best3Lang = best2Lang
+                    best2Word = word; best2Score = score; best2Lang = lang
+                }
+                score > best3Score -> {
+                    best3Word = word; best3Score = score; best3Lang = lang
+                }
+            }
         }
 
-        data class ScoredWord(val word: String, val score: Int, val lang: String)
-        val scored = mutableListOf<ScoredWord>()
-
-        // Learned words first (high personalization weight)
-        for (lw in learnedWords) {
+        // Learned words (bounded scan for instant performance)
+        val learnedLimit = min(learnedWords.size, 150)
+        for (i in 0 until learnedLimit) {
+            val lw = learnedWords[i]
             if (lw.languageCode !in languagesToSearch) continue
             val wLower = lw.word.lowercase()
             val langBoost = if (lw.languageCode == settings.currentLanguageCode) 35 else 15
             when {
-                wLower == queryLower -> scored.add(ScoredWord(lw.word, 300 + lw.frequency * 8 + langBoost, lw.languageCode))
-                wLower.startsWith(queryLower) -> scored.add(ScoredWord(lw.word, 220 + lw.frequency * 5 + langBoost - (wLower.length - queryLower.length) * 3, lw.languageCode))
-                settings.autoCorrectEnabled && queryLower.length >= 3 && abs(wLower.length - queryLower.length) <= 1 -> {
-                    val dist = levenshtein(queryLower, wLower)
-                    if (dist == 1) scored.add(ScoredWord(lw.word, 165 + lw.frequency * 4 + langBoost, lw.languageCode))
+                wLower == queryLower -> consider(lw.word, 300 + lw.frequency * 8 + langBoost, lw.languageCode)
+                wLower.startsWith(queryLower) -> consider(lw.word, 220 + lw.frequency * 5 + langBoost - (wLower.length - queryLen) * 3, lw.languageCode)
+                settings.autoCorrectEnabled && queryLen >= 3 && abs(wLower.length - queryLen) <= 1 && wLower[0] == queryLower[0] -> {
+                    if (isEditDistanceOne(queryLower, wLower)) {
+                        consider(lw.word, 165 + lw.frequency * 4 + langBoost, lw.languageCode)
+                    }
                 }
             }
         }
 
-        // Built-in dictionaries
+        // Pre-indexed built-in dictionaries
         for (lang in languagesToSearch) {
-            val dict = MultilingualDictionaries.wordsByLanguage[lang] ?: continue
+            val dict = indexedDicts[lang] ?: continue
             val langBoost = if (lang == settings.currentLanguageCode) 30 else 10
-            for ((index, word) in dict.withIndex()) {
-                val wLower = word.lowercase()
-                val freqRankBoost = (dict.size - index).coerceAtLeast(0) / 5
+            for (item in dict) {
+                val wLower = item.lower
                 when {
-                    wLower == queryLower -> {
-                        scored.add(ScoredWord(word, 260 + langBoost + freqRankBoost, lang))
-                    }
-                    wLower.startsWith(queryLower) -> {
-                        val lenPenalty = (wLower.length - queryLower.length) * 4
-                        scored.add(ScoredWord(word, 195 + langBoost + freqRankBoost - lenPenalty, lang))
-                    }
-                    settings.autoCorrectEnabled && queryLower.length >= 3 && abs(wLower.length - queryLower.length) <= 1 -> {
-                        val dist = levenshtein(queryLower, wLower)
-                        if (dist == 1) {
-                            scored.add(ScoredWord(word, 150 + langBoost + freqRankBoost, lang))
+                    wLower == queryLower -> consider(item.original, 260 + langBoost + item.rankBoost, lang)
+                    wLower.startsWith(queryLower) -> consider(item.original, 195 + langBoost + item.rankBoost - (wLower.length - queryLen) * 4, lang)
+                    settings.autoCorrectEnabled && queryLen >= 3 && abs(wLower.length - queryLen) <= 1 && wLower[0] == queryLower[0] -> {
+                        if (isEditDistanceOne(queryLower, wLower)) {
+                            consider(item.original, 150 + langBoost + item.rankBoost, lang)
                         }
                     }
                 }
             }
         }
 
-        scored
-            .sortedByDescending { it.score }
-            .distinctBy { it.word.lowercase() }
-            .take(5)
-            .forEach { sw ->
-                val formatted = if (isCapitalized && isLatinWord(sw.word)) {
-                    sw.word.replaceFirstChar { it.uppercase() }
-                } else {
-                    sw.word
-                }
-                if (results.none { it.text.equals(formatted, ignoreCase = true) }) {
-                    results.add(
-                        PredictionCandidate(
-                            text = formatted,
-                            isPrimary = results.isEmpty(),
-                            sourceLanguageCode = sw.lang
-                        )
+        fun appendTop(word: String?, lang: String) {
+            if (word == null || results.size >= 3) return
+            val formatted = if (isCapitalized && isLatinWord(word)) {
+                word.replaceFirstChar { it.uppercase() }
+            } else word
+            if (results.none { it.text.equals(formatted, ignoreCase = true) }) {
+                results.add(
+                    PredictionCandidate(
+                        text = formatted,
+                        isPrimary = results.isEmpty(),
+                        sourceLanguageCode = lang
                     )
-                }
+                )
             }
+        }
+        appendTop(best1Word, best1Lang)
+        appendTop(best2Word, best2Lang)
+        appendTop(best3Word, best3Lang)
 
-        // 5. Emoji prediction for matching typed word
         if (settings.emojiPredictionsEnabled) {
             val emoji = MultilingualDictionaries.emojiTriggers[queryLower]
                 ?: results.firstOrNull()?.text?.lowercase()?.let { MultilingualDictionaries.emojiTriggers[it] }
@@ -228,21 +267,13 @@ class SmartPredictionEngine {
             }
         }
 
-        // Keep verbatim typed word available if top suggestion differs significantly
-        if (results.none { it.text.equals(query, ignoreCase = true) }) {
-            if (results.size < 3) {
-                results.add(PredictionCandidate(text = query, sourceLanguageCode = settings.currentLanguageCode))
-            }
+        if (results.size < 3 && results.none { it.text.equals(query, ignoreCase = true) }) {
+            results.add(PredictionCandidate(text = query, sourceLanguageCode = settings.currentLanguageCode))
         }
 
-        return orderSwiftKeySlots(results.take(3))
+        return orderSwiftKeySlots(results)
     }
 
-    /**
-     * SwiftKey Flow (Glide Typing) path decoder.
-     * Takes the deduplicated sequence of keys passed over during a finger glide and finds the best
-     * matching word across the active languages & learned words.
-     */
     fun decodeGlidePath(
         keySequence: String,
         settings: KeyboardSettings,
@@ -259,73 +290,72 @@ class SmartPredictionEngine {
             listOf(settings.currentLanguageCode)
         }
 
-        val candidates = mutableListOf<Pair<String, Int>>()
+        var bestWord: String? = null
+        var bestScore = Int.MIN_VALUE
 
-        fun evaluatePool(words: List<String>, langBoost: Int) {
-            for (word in words) {
-                val w = word.lowercase()
-                if (w.length < 2) continue
-                if (w.first() != startChar) continue
-
-                val endBonus = if (w.last() == endChar) 75 else if (seq.takeLast(2).contains(w.last())) 35 else 0
-                if (endBonus == 0) continue
-
-                // Check subsequence coverage: how many chars of `word` appear in order inside `seq`
-                var seqIdx = 0
-                var matched = 0
-                for (ch in w) {
-                    val foundAt = seq.indexOf(ch, startIndex = seqIdx)
-                    if (foundAt >= 0) {
-                        matched++
-                        seqIdx = foundAt + 1
-                    }
+        fun evalWord(original: String, lower: String, langBoost: Int) {
+            if (lower.length < 2 || lower[0] != startChar) return
+            val endBonus = when {
+                lower[lower.lastIndex] == endChar -> 75
+                seq.length >= 2 && lower[lower.lastIndex] == seq[seq.lastIndex - 1] -> 35
+                else -> return
+            }
+            var seqIdx = 0
+            var matched = 0
+            for (c in lower) {
+                val found = seq.indexOf(c, seqIdx)
+                if (found >= 0) {
+                    matched++
+                    seqIdx = found + 1
                 }
-                val coverage = matched.toFloat() / w.length.toFloat()
-                if (coverage >= 0.68f) {
-                    val lengthDiffPenalty = abs(w.length - seq.length.coerceAtMost(w.length + 3)) * 5
-                    val score = (coverage * 140).toInt() + endBonus + langBoost - lengthDiffPenalty
-                    candidates.add(word to score)
+            }
+            val coverage = matched.toFloat() / lower.length.toFloat()
+            if (coverage >= 0.68f) {
+                val diffPenalty = abs(lower.length - min(seq.length, lower.length + 3)) * 5
+                val score = (coverage * 140).toInt() + endBonus + langBoost - diffPenalty
+                if (score > bestScore) {
+                    bestScore = score
+                    bestWord = original
                 }
             }
         }
 
-        val learnedByLang = learnedWords.groupBy { it.languageCode }
         for (lang in activeLangs) {
             val boost = if (lang == settings.currentLanguageCode) 30 else 10
-            learnedByLang[lang]?.map { it.word }?.let { evaluatePool(it, boost + 20) }
-            MultilingualDictionaries.wordsByLanguage[lang]?.let { evaluatePool(it, boost) }
+            for (lw in learnedWords) {
+                if (lw.languageCode == lang) evalWord(lw.word, lw.word.lowercase(), boost + 20)
+            }
+            indexedDicts[lang]?.forEach { item ->
+                evalWord(item.original, item.lower, boost)
+            }
         }
 
-        // Also check Finglish glide if Latin path while Persian is active
         if (settings.smartFinglishEnabled && "fa" in activeLangs && isLatinWord(seq)) {
-            val finglishKeys = MultilingualDictionaries.finglishToPersian.keys.toList()
-            val finglishCandidates = mutableListOf<Pair<String, Int>>()
-            for (fKey in finglishKeys) {
-                if (fKey.first() == startChar && fKey.last() == endChar) {
+            for ((fKey, faList) in MultilingualDictionaries.finglishToPersian) {
+                if (fKey[0] == startChar && fKey[fKey.lastIndex] == endChar) {
                     var idx = 0
                     var hits = 0
-                    for (ch in fKey) {
-                        val pos = seq.indexOf(ch, idx)
+                    for (c in fKey) {
+                        val pos = seq.indexOf(c, idx)
                         if (pos >= 0) {
                             hits++
                             idx = pos + 1
                         }
                     }
                     if (hits.toFloat() / fKey.length >= 0.72f) {
-                        val fa = MultilingualDictionaries.finglishToPersian[fKey]?.firstOrNull()
-                        if (fa != null) finglishCandidates.add(fa to (hits * 30 + 60))
+                        val score = hits * 30 + 60
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestWord = faList[0]
+                        }
                     }
                 }
             }
-            candidates.addAll(finglishCandidates)
         }
 
-        return candidates.maxByOrNull { it.second }?.first
+        return bestWord
     }
 
-    /**
-     * SwiftKey puts the primary / highest-confidence prediction in the CENTER slot of the 3-slot bar.
-     */
     private fun orderSwiftKeySlots(list: List<PredictionCandidate>): List<PredictionCandidate> {
         if (list.size < 2) return list.mapIndexed { idx, c -> c.copy(isPrimary = idx == 0) }
         val primary = list[0].copy(isPrimary = true)
@@ -338,25 +368,37 @@ class SmartPredictionEngine {
         }
     }
 
-    private fun isLatinWord(text: String): Boolean =
-        text.isNotEmpty() && text.all { it in 'a'..'z' || it in 'A'..'Z' || it == '\'' }
-
-    private fun levenshtein(a: String, b: String): Int {
-        if (a == b) return 0
-        if (a.isEmpty()) return b.length
-        if (b.isEmpty()) return a.length
-        var prev = IntArray(b.length + 1) { it }
-        var curr = IntArray(b.length + 1)
-        for (i in 1..a.length) {
-            curr[0] = i
-            for (j in 1..b.length) {
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                curr[j] = min(min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost)
-            }
-            val tmp = prev
-            prev = curr
-            curr = tmp
+    private fun isLatinWord(text: String): Boolean {
+        if (text.isEmpty()) return false
+        for (c in text) {
+            if (c !in 'a'..'z' && c !in 'A'..'Z' && c != '\'') return false
         }
-        return prev[b.length]
+        return true
+    }
+
+    /**
+     * Zero-allocation O(N) edit-distance == 1 check (replaces full Levenshtein matrix allocation!)
+     */
+    private fun isEditDistanceOne(a: String, b: String): Boolean {
+        val m = a.length
+        val n = b.length
+        if (abs(m - n) > 1) return false
+        var i = 0
+        var j = 0
+        var edits = 0
+        while (i < m && j < n) {
+            if (a[i] == b[j]) {
+                i++; j++
+            } else {
+                if (++edits > 1) return false
+                when {
+                    m > n -> i++
+                    n > m -> j++
+                    else -> { i++; j++ }
+                }
+            }
+        }
+        if (i < m || j < n) edits++
+        return edits == 1
     }
 }
